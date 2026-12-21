@@ -5,6 +5,8 @@
 --   SoundSystem:Init(audioChip)        -- pass gdt.AudioChip0
 --   SoundSystem:PlayBoot(rom)          -- play boot.wav from ROM
 --   SoundSystem:PlayWav(sample, loop)  -- play any AudioSample
+--   SoundSystem:PlaySample(name)       -- play a ROM sample by name ("success.wav")
+--   SoundSystem:IsAvailable()          -- true if an AudioChip is connected
 --   SoundSystem:Stop()                 -- stop current playback
 --   SoundSystem:Update()               -- call every tick
 ---------------------------------------------------------------------------
@@ -68,6 +70,20 @@ function SoundSystem:PlayWav(sample, loop)
 end
 
 ---------------------------------------------------------------------------
+-- Play a ROM audio sample by name. Returns false if there is no chip or the
+-- sample is not in the ROM (samples are imported by hand in the game).
+
+function SoundSystem:PlaySample(name)
+    if not _chip then return false end
+    local sample = nil
+    pcall(function() sample = gdt.ROM.User.AudioSamples[name] end)
+    if not sample then return false end
+    return self:PlayWav(sample, false)
+end
+
+function SoundSystem:IsAvailable() return _chip ~= nil end
+
+---------------------------------------------------------------------------
 -- Stop
 
 function SoundSystem:Stop()
@@ -95,9 +111,9 @@ function SoundSystem:IsPlaying() return _playing end
 
 function SoundSystem:Update()
     if not _playing or not _chip then return end
-    -- AudioChip channels stop automatically when sample ends
-    -- Check if still playing (if API supports it)
-    -- For now, we rely on Stop() being called explicitly
+    -- Channels stop by themselves when the sample ends
+    local ok, still = pcall(function() return _chip:IsPlaying(_channel) end)
+    if ok and still == false then _playing = false end
 end
 
 ---------------------------------------------------------------------------

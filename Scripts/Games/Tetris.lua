@@ -297,13 +297,11 @@ end
 local function addHighScore(newScore)
     if newScore > 0 then
         -- Get current date from RealityChip0
-        local currentDate = "2024-01-01"  -- Default fallback
-        if gdt and gdt.RealityChip and gdt.RealityChip.GetDate then
-            local dateData = gdt.RealityChip:GetDate()
-            if dateData and dateData.Year and dateData.Month and dateData.Day then
-                currentDate = string.format("%04d-%02d-%02d", dateData.Year, dateData.Month, dateData.Day)
-            end
-        end
+        local currentDate = "----------"
+        pcall(function()
+            local dt = gdt.RealityChip:GetDateTime()
+            currentDate = string.format("%04d-%02d-%02d", dt.year, dt.month, dt.day)
+        end)
         
         table.insert(highScores, {
             score = newScore,

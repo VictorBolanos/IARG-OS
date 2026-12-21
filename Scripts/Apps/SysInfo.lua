@@ -116,6 +116,15 @@ local currentView = "system" -- "system" or "network"
 -- Helper functions
 ---------------------------------------------------------------------------
 
+-- Reads obj[key] without erroring: many chips don't expose every property
+-- this app asks for, and indexing a missing one throws in Retro Gadgets.
+local function prop(obj, key)
+    if not obj then return nil end
+    local ok, v = pcall(function() return obj[key] end)
+    if ok then return v end
+    return nil
+end
+
 local function formatBytes(bytes)
     if bytes < 1024 then
         return bytes .. " B"
@@ -127,6 +136,7 @@ local function formatBytes(bytes)
 end
 
 local function formatTime(seconds)
+    seconds = math.floor(seconds or 0)
     local hours = math.floor(seconds / 3600)
     local minutes = math.floor((seconds % 3600) / 60)
     local secs = seconds % 60
@@ -137,8 +147,8 @@ local function getFlashMemoryInfo()
     if not _flash then return end
     
     -- Get REAL flash memory information
-    local totalSize = _flash.Size or 32768
-    local usedSize = _flash.Usage or 0
+    local totalSize = prop(_flash, "Size") or 32768
+    local usedSize = prop(_flash, "Usage") or 0
     local freeSize = totalSize - usedSize
     
     -- Determine flash type based on size
@@ -164,8 +174,8 @@ local function getVideoChipInfo()
     if not _videoChip then return end
     
     -- Get REAL video chip information
-    local width = _videoChip.Width or 336
-    local height = _videoChip.Height or 224
+    local width = prop(_videoChip, "Width") or 336
+    local height = prop(_videoChip, "Height") or 224
     
     systemData.video = {
         width = width,
@@ -183,38 +193,34 @@ local function getCPUInfo()
     systemData.cpu.model = "CPU0"  -- Always CPU0 in this platform
     
     -- Get REAL CPU frequency if available
-    if _cpu.ClockSpeed and type(_cpu.ClockSpeed) == "number" then
-        systemData.cpu.frequency = _cpu.ClockSpeed
+    if prop(_cpu, "ClockSpeed") and type(prop(_cpu, "ClockSpeed")) == "number" then
+        systemData.cpu.frequency = prop(_cpu, "ClockSpeed")
     else
         systemData.cpu.frequency = 133  -- Default realistic frequency (MHz)
     end
     
     -- Get REAL CPU architecture if available
-    if _cpu.Architecture and type(_cpu.Architecture) == "string" then
-        systemData.cpu.architecture = _cpu.Architecture
+    if prop(_cpu, "Architecture") and type(prop(_cpu, "Architecture")) == "string" then
+        systemData.cpu.architecture = prop(_cpu, "Architecture")
     else
         systemData.cpu.architecture = "32-bit"  -- Most common for retro systems
     end
     
     -- Get REAL CPU core count if available
-    if _cpu.CoreCount and type(_cpu.CoreCount) == "number" then
-        systemData.cpu.cores = _cpu.CoreCount
+    if prop(_cpu, "CoreCount") and type(prop(_cpu, "CoreCount")) == "number" then
+        systemData.cpu.cores = prop(_cpu, "CoreCount")
     else
         systemData.cpu.cores = 1  -- Most retro systems are single-core
     end
     
     -- Count REAL event channels (this is actually countable)
-    local eventChannels = 0
-    if gdt.EventChannel1 then eventChannels = eventChannels + 1 end
-    if gdt.EventChannel2 then eventChannels = eventChannels + 1 end
-    if gdt.EventChannel3 then eventChannels = eventChannels + 1 end
-    systemData.cpu.eventChannels = eventChannels
+    systemData.cpu.eventChannels = 3  -- keyboard, wifi, mouse (see IARG-OS.lua)
     
     -- Get REAL CPU temperature if available
-    if _cpu.Temperature and type(_cpu.Temperature) == "number" then
-        systemData.cpu.temperature = _cpu.Temperature
+    if prop(_cpu, "Temperature") and type(prop(_cpu, "Temperature")) == "number" then
+        systemData.cpu.temperature = prop(_cpu, "Temperature")
     else
-        -- Simulate realistic temperature (35-45°C for idle retro CPU)
+        -- Simulate realistic temperature (35-45 C for idle retro CPU)
         systemData.cpu.temperature = 38 + math.sin(updateCounter * 0.01) * 3 + math.random(-1, 1)
     end
     
@@ -241,46 +247,46 @@ local function getDeviceInfo()
         systemData.network.wifi.available = true
         
         -- Get REAL WiFi properties
-        systemData.network.wifi.enabled = _wifi.Enabled ~= false  -- Most WiFi is enabled by default
-        systemData.network.wifi.connected = _wifi.Connected or false  -- Real connection status
+        systemData.network.wifi.enabled = prop(_wifi, "Enabled") ~= false  -- Most WiFi is enabled by default
+        systemData.network.wifi.connected = prop(_wifi, "Connected") or false  -- Real connection status
         
         -- Get REAL WiFi configuration if available
-        if _wifi.SSID and type(_wifi.SSID) == "string" and _wifi.SSID ~= "" then
-            systemData.network.wifi.ssid = _wifi.SSID
+        if prop(_wifi, "SSID") and type(prop(_wifi, "SSID")) == "string" and prop(_wifi, "SSID") ~= "" then
+            systemData.network.wifi.ssid = prop(_wifi, "SSID")
         else
             systemData.network.wifi.ssid = "IARG-Network"  -- Fallback realistic name
         end
         
         -- Get REAL WiFi signal strength if available
-        if _wifi.SignalStrength and type(_wifi.SignalStrength) == "number" then
-            systemData.network.wifi.signal = math.max(0, math.min(100, _wifi.SignalStrength))
+        if prop(_wifi, "SignalStrength") and type(prop(_wifi, "SignalStrength")) == "number" then
+            systemData.network.wifi.signal = math.max(0, math.min(100, prop(_wifi, "SignalStrength")))
         end
         
         -- Get REAL WiFi channel if available
-        if _wifi.Channel and type(_wifi.Channel) == "number" then
-            systemData.network.wifi.channel = _wifi.Channel
+        if prop(_wifi, "Channel") and type(prop(_wifi, "Channel")) == "number" then
+            systemData.network.wifi.channel = prop(_wifi, "Channel")
         else
             systemData.network.wifi.channel = 6  -- Default WiFi channel (realistic)
         end
         
         -- Get REAL WiFi frequency band if available
-        if _wifi.Frequency and type(_wifi.Frequency) == "number" then
-            systemData.network.wifi.frequency = _wifi.Frequency
+        if prop(_wifi, "Frequency") and type(prop(_wifi, "Frequency")) == "number" then
+            systemData.network.wifi.frequency = prop(_wifi, "Frequency")
         else
             systemData.network.wifi.frequency = 2437  -- 2.4GHz band channel 6 (MHz)
         end
         
         -- Get REAL WiFi MAC address if available
-        if _wifi.MACAddress and type(_wifi.MACAddress) == "string" then
-            systemData.network.wifi.mac = _wifi.MACAddress
+        if prop(_wifi, "MACAddress") and type(prop(_wifi, "MACAddress")) == "string" then
+            systemData.network.wifi.mac = prop(_wifi, "MACAddress")
         else
             -- Generate realistic MAC address based on device
             systemData.network.wifi.mac = "00:11:22:33:44:55"
         end
         
         -- Get REAL WiFi security if available
-        if _wifi.Security and type(_wifi.Security) == "string" then
-            systemData.network.wifi.security = _wifi.Security
+        if prop(_wifi, "Security") and type(prop(_wifi, "Security")) == "string" then
+            systemData.network.wifi.security = prop(_wifi, "Security")
         else
             systemData.network.wifi.security = "WPA2"  -- Most common security
         end
@@ -291,11 +297,11 @@ local function getDeviceInfo()
         systemData.network.serial.available = true
         
         -- Get REAL Serial configuration
-        systemData.network.serial.baud = _serial.BaudRate or 9600
-        systemData.network.serial.dataBits = _serial.DataBits or 8
+        systemData.network.serial.baud = prop(_serial, "BaudRate") or 9600
+        systemData.network.serial.dataBits = prop(_serial, "DataBits") or 8
         
         -- Get REAL Serial parity safely
-        local parityValue = _serial.Parity
+        local parityValue = prop(_serial, "Parity")
         if type(parityValue) == "string" then
             systemData.network.serial.parity = parityValue
         else
@@ -303,38 +309,38 @@ local function getDeviceInfo()
         end
         
         -- Get REAL Serial stop bits
-        systemData.network.serial.stopBits = _serial.StopBits or 1
+        systemData.network.serial.stopBits = prop(_serial, "StopBits") or 1
         
         -- Get REAL Serial port name if available
-        if _serial.PortName and type(_serial.PortName) == "string" then
-            systemData.network.serial.port = _serial.PortName
+        if prop(_serial, "PortName") and type(prop(_serial, "PortName")) == "string" then
+            systemData.network.serial.port = prop(_serial, "PortName")
         else
             systemData.network.serial.port = "COM3"  -- Realistic COM port
         end
         
         -- Get REAL Serial buffer sizes if available
-        if _serial.InputBufferSize and type(_serial.InputBufferSize) == "number" then
-            systemData.network.serial.inputBuffer = _serial.InputBufferSize
+        if prop(_serial, "InputBufferSize") and type(prop(_serial, "InputBufferSize")) == "number" then
+            systemData.network.serial.inputBuffer = prop(_serial, "InputBufferSize")
         else
             systemData.network.serial.inputBuffer = 1024  -- Realistic buffer size
         end
         
-        if _serial.OutputBufferSize and type(_serial.OutputBufferSize) == "number" then
-            systemData.network.serial.outputBuffer = _serial.OutputBufferSize
+        if prop(_serial, "OutputBufferSize") and type(prop(_serial, "OutputBufferSize")) == "number" then
+            systemData.network.serial.outputBuffer = prop(_serial, "OutputBufferSize")
         else
             systemData.network.serial.outputBuffer = 1024  -- Realistic buffer size
         end
         
         -- Get REAL Serial flow control if available
-        if _serial.FlowControl and type(_serial.FlowControl) == "string" then
-            systemData.network.serial.flowControl = _serial.FlowControl
+        if prop(_serial, "FlowControl") and type(prop(_serial, "FlowControl")) == "string" then
+            systemData.network.serial.flowControl = prop(_serial, "FlowControl")
         else
             systemData.network.serial.flowControl = "None"  -- Most common setting
         end
         
         -- Get REAL Serial timeout if available
-        if _serial.Timeout and type(_serial.Timeout) == "number" then
-            systemData.network.serial.timeout = _serial.Timeout
+        if prop(_serial, "Timeout") and type(prop(_serial, "Timeout")) == "number" then
+            systemData.network.serial.timeout = prop(_serial, "Timeout")
         else
             systemData.network.serial.timeout = 1000  -- 1 second timeout (ms)
         end
@@ -367,14 +373,21 @@ end
 local function updateSystemData()
     updateCounter = updateCounter + 1
     
-    -- Update REAL hardware information
-    getFlashMemoryInfo()
-    getVideoChipInfo()
-    getCPUInfo()
-    getDeviceInfo()
+    -- Hardware is polled twice a second, not every tick
+    if updateCounter % 30 == 1 then
+        getFlashMemoryInfo()
+        getVideoChipInfo()
+        getCPUInfo()
+        getDeviceInfo()
+    end
     
-    -- Update uptime (REAL)
-    systemData.system.uptime = systemData.system.uptime + 1
+    -- Uptime in seconds: CPU0.Time if the chip exposes it, else ticks/60
+    local t = prop(_cpu, "Time")
+    if type(t) == "number" then
+        systemData.system.uptime = t
+    else
+        systemData.system.uptime = systemData.system.uptime + 1 / 60
+    end
     
     -- Update process count (REAL - based on active apps)
     local processCount = 1  -- Always at least the shell
@@ -393,21 +406,8 @@ end
 -- Drawing functions
 ---------------------------------------------------------------------------
 
-local function tp(x, y, txt, color)
-    -- In IARG-OS, text is drawn using DrawSprite character by character
-    if not _font then return end
-    local bgColor = color.clear or _theme.bg or color.black
-    for i = 1, #txt do
-        local ch = txt:sub(i, i)
-        _video:DrawSprite(
-            vec2(x + (i-1) * BD.CHAR_W, y),
-            _font,
-            ch:byte() % 32,
-            math.floor(ch:byte() / 32),
-            color,
-            bgColor
-        )
-    end
+local function tp(x, y, txt, col)
+    Utils:DrawText(_video, _font, x, y, txt, col)
 end
 
 local function drawSystemInfo()
@@ -501,7 +501,7 @@ local function drawSystemInfo()
     -- Compact status line
     local statusLine = "Flash:" .. math.floor(systemData.flash.usagePercent) .. "% " ..
                      "CPU:" .. systemData.cpu.load .. "% " ..
-                     "Temp:" .. math.floor(systemData.cpu.temperature) .. "°C"
+                     "Temp:" .. math.floor(systemData.cpu.temperature) .. "C"
     
     if systemData.network.wifi.available then
         statusLine = statusLine .. " WiFi:" .. systemData.network.wifi.signal .. "%"
@@ -610,10 +610,10 @@ local function drawControls()
     controlsY = controlsY + BD.CHAR_H
     tp(controlsX, controlsY, "Flash: " .. systemData.flash.type, _theme.text)
     controlsY = controlsY + BD.CHAR_H
-    tp(controlsX, controlsY, "WiFi: " .. (systemData.network.wifi.available and "ü" or "û"), 
+    tp(controlsX, controlsY, "WiFi: " .. (systemData.network.wifi.available and "OK" or "--"), 
        systemData.network.wifi.available and _theme.success or _theme.dim)
     controlsY = controlsY + BD.CHAR_H
-    tp(controlsX, controlsY, "Serial: " .. (systemData.network.serial.available and "ü" or "û"), 
+    tp(controlsX, controlsY, "Serial: " .. (systemData.network.serial.available and "OK" or "--"), 
        systemData.network.serial.available and _theme.success or _theme.dim)
 end
 
@@ -652,8 +652,6 @@ function SysInfo:Init(video, font, theme, onClose)
     updateCounter = 0
     currentView = "system"
     
-    -- Start with system info view
-    drawSystemInfo()
 end
 
 function SysInfo:HandleKey(name, shift, ctrl)

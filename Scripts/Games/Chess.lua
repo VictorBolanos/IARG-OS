@@ -910,6 +910,8 @@ end
 ---------------------------------------------------------------------------
 -- Debug functions (hidden - only accessible via F1-F3 keys)
 
+local CHESS_DEBUG_KEYS = false
+
 local function forceWin(winnerColor)
     -- Force game over with specified winner
     gameOver = true
@@ -1037,7 +1039,7 @@ Chess.Init = function(self, video, font, theme, onClose)
     -- Load chess pieces spritesheet
     local rom = gdt.ROM
     pcall(function() 
-        _pieceSprites = rom.User.SpriteSheets["sprChess.png"]
+        _pieceSprites = rom.User.SpriteSheets["Img/Games/sprChess.png"]
     end)
     
     -- Initialize level system
@@ -1133,20 +1135,20 @@ Chess.HandleKey = function(self, name, shift, ctrl)
         end
     end
     
-    -- DEBUG KEYS (hidden from user - only for development)
-    if name == "F1" then
+    -- DEBUG KEYS (development only, enable with CHESS_DEBUG_KEYS)
+    if CHESS_DEBUG_KEYS and name == "F1" then
         -- Force White win (player wins)
         forceWin(WHITE)
         return
     end
     
-    if name == "F2" then
+    if CHESS_DEBUG_KEYS and name == "F2" then
         -- Force Black win (player loses)
         forceWin(BLACK)
         return
     end
     
-    if name == "F3" then
+    if CHESS_DEBUG_KEYS and name == "F3" then
         -- Reset board completely (debug reset)
         Chess.initializeBoard()
         playerPieceColor = generateRandomPlayerColor()

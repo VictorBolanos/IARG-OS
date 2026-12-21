@@ -11,11 +11,19 @@
 --   rename <old> <new>    - rename item
 --   mv <src> <dst>        - move/rename item
 --   cat <name>            - print file contents
---   run TextPad [file]    - open text editor
---   run AI                - open AI chat
+--   run textpad [file]    - open text editor
+--   run ai                - open AI chat
+--   run calc              - open calculator
+--   run mixer [clip]      - open RetroMixer sequencer
+--   game tetris|chess     - launch a game
+--   sys                   - system & network info
 --   theme <0-9>           - change visual theme
+--   sound <action>        - test the audio (boot|error|success|stop)
 --   help                  - show help
 --   clear / cls           - clear screen
+--
+-- Nodes whose name starts with "__" are internal (e.g. the AI session) and
+-- are hidden from ls.
 ---------------------------------------------------------------------------
 
 -- BD, VFS, SaveSystem are globals loaded by IARG-OS.lua
@@ -67,7 +75,7 @@ end
 
 ---------------------------------------------------------------------------
 -- Convert UTF-8 special chars to custom font sprite bytes
--- Sprite positions: ñ=row3col31 Ñ=row4col0 ¿=row4col1 ¡=row4col2
+-- Sprite positions: ñ=row3col31 Ñ=row4col0 ¿=row4col1 ¡=row4col3
 
 local function fixEncoding(s)
     return Utils:FixEncoding(s)
@@ -137,6 +145,41 @@ local function findFileWithSpaces(directory, filename)
 end
 
 ---------------------------------------------------------------------------
+-- Short feedback sounds (only if the sample exists in the ROM)
+
+local function sfx(name)
+    if SoundSystem and SoundSystem.PlaySample then
+        SoundSystem:PlaySample(name)
+    end
+end
+
+-- Resolves "a/b/c" from cwd. Returns parentFolder, lastName (or nil, error).
+-- Supports "..", "~" and a leading "/" for the root.
+local function resolvePath(path)
+    local folder = cwd
+    if path:sub(1,1) == "/" then folder = VFS:GetRoot() end
+    local parts = {}
+    for part in path:gmatch("[^/]+") do table.insert(parts, part) end
+    if #parts == 0 then return VFS:GetRoot(), nil end
+    for i = 1, #parts - 1 do
+        local part = parts[i]
+        if part == ".." then
+            if not folder.parent then return nil, "cannot go above root" end
+            folder = folder.parent
+        elseif part == "~" then
+            folder = VFS:GetRoot()
+        elseif part ~= "." then
+            local nextDir = VFS:FindChild(folder, part)
+            if not nextDir or nextDir.type ~= BD.NT_FOLDER then
+                return nil, "path not found: " .. part
+            end
+            folder = nextDir
+        end
+    end
+    return folder, parts[#parts]
+end
+
+---------------------------------------------------------------------------
 -- Init
 
 function CLI:Init(video, font, themeData, keyboard, onLaunch)
@@ -197,12 +240,14 @@ function CLI:_execute(cmdStr)
         self:_out("  rename <old> <new> Rename item", _theme.output)
         self:_out("  mv <src> <dst>     Move/rename item", _theme.output)
         self:_out("  cat <name>         Print file contents", _theme.output)
-        self:_out("  run TextPad [file] Open text editor", _theme.output)
-        self:_out("  run ai             Open AI chat", _theme.output)
-        self:_out("  run mixer [file]  Open RetroWave synthesizer", _theme.output)
-        self:_out("  sys               Open system & network info", _theme.output)
-        self:_out("  game <n>        Launch a game", _theme.output)
+        self:_out("  run textpad [file] Open text editor", _theme.output)
+        self:_out("  run ai             Open AI chat (needs ai.cfg)", _theme.output)
+        self:_out("  run calc           Open calculator", _theme.output)
+        self:_out("  run mixer [clip]   Open RetroWave sequencer", _theme.output)
+        self:_out("  sys                System & network info", _theme.output)
+        self:_out("  game tetris|chess  Launch a game", _theme.output)
         self:_out("  theme <0-9>        Change visual theme", _theme.output)
+        self:_out("  sound <action>     Audio test: boot|error|success|stop", _theme.output)
         self:_out("  help               Show this help", _theme.output)
         self:_out("  clear              Clear screen", _theme.output)
         self:_out("Navigation:", _theme.success)
@@ -212,7 +257,10 @@ function CLI:_execute(cmdStr)
         self:_out("  Ctrl+L             Clear screen", _theme.output)
 
     elseif cmd == "ls" then
-        local children = VFS:GetChildren(cwd)
+        local children = {}
+        for _, node in ipairs(VFS:GetChildren(cwd)) do
+            if not VFS:IsHidden(node) then table.insert(children, node) end
+        end
         if #children == 0 then
             self:_out("  (empty)", _theme.dim)
         else
@@ -256,30 +304,10 @@ function CLI:_execute(cmdStr)
             if node then
                 self:_out("Folder created: " .. arg1, _theme.success)
                 SaveSystem:Save(OSConfig)
-                -- Try to play success sound if available
-                if SoundSystem and SoundSystem:GetVolume() ~= nil then
-                    local rom = gdt.ROM
-                    local successSample = nil
-                    if rom and rom.User and rom.User.AudioSamples then
-                        successSample = rom.User.AudioSamples["success.wav"]
-                    end
-                    if successSample then
-                        SoundSystem:PlayWav(successSample, false)
-                    end
-                end
+                sfx("success.wav")
             else
-                self:_out("Error: node limit reached.", _theme.error)
-                -- Try to play error sound if available
-                if SoundSystem and SoundSystem:GetVolume() ~= nil then
-                    local rom = gdt.ROM
-                    local errorSample = nil
-                    if rom and rom.User and rom.User.AudioSamples then
-                        errorSample = rom.User.AudioSamples["error.wav"]
-                    end
-                    if errorSample then
-                        SoundSystem:PlayWav(errorSample, false)
-                    end
-                end
+                self:_out("Error: node limit reached (" .. BD.VFS_MAX_NODES .. ").", _theme.error)
+                sfx("error.wav")
             end
         end
 
@@ -294,8 +322,10 @@ function CLI:_execute(cmdStr)
             if node then
                 self:_out("File created: " .. arg1, _theme.success)
                 SaveSystem:Save(OSConfig)
+                sfx("success.wav")
             else
-                self:_out("Error: node limit reached.", _theme.error)
+                self:_out("Error: node limit reached (" .. BD.VFS_MAX_NODES .. ").", _theme.error)
+                sfx("error.wav")
             end
         end
 
@@ -322,6 +352,8 @@ function CLI:_execute(cmdStr)
             local target = findFileWithSpaces(cwd, arg1)
             if not target then
                 self:_out("Not found: " .. arg1, _theme.error)
+            elseif VFS:FindChild(cwd, arg2) then
+                self:_out("Already exists: " .. arg2, _theme.error)
             else
                 VFS:Rename(target, arg2)
                 self:_out("Renamed: " .. arg1 .. " -> " .. arg2, _theme.success)
@@ -332,73 +364,42 @@ function CLI:_execute(cmdStr)
     elseif cmd == "mv" then
         if not arg1 or not arg2 then
             self:_out("Usage: mv <source> <destination>", _theme.error)
+            self:_out("  mv a.txt b.txt   mv a.txt docs/   mv a.txt ../b.txt", _theme.dim)
         else
             local source = findFileWithSpaces(cwd, arg1)
             if not source then
                 self:_out("Not found: " .. arg1, _theme.error)
             else
-                -- Check if destination is a path (contains /) or just a name
-                local destPath = arg2
-                local destName = arg2
-                local destParent = cwd
-                
-                -- If destination contains a path, parse it
-                if destPath:find("/") then
-                    local parts = {}
-                    for part in destPath:gmatch("[^/]+") do
-                        table.insert(parts, part)
+                local destParent, destName = resolvePath(arg2)
+                if destParent and destName then
+                    -- "mv a.txt docs" moves into the folder docs if it exists
+                    local target = VFS:FindChild(destParent, destName)
+                    if target and target.type == BD.NT_FOLDER and target ~= source then
+                        destParent = target
+                        destName = source.name
                     end
-                    
-                    if #parts > 1 then
-                        destName = parts[#parts]
-                        local pathSoFar = cwd
-                        
-                        -- Navigate to the parent directory
-                        for i = 1, #parts - 1 do
-                            local part = parts[i]
-                            if part == ".." then
-                                if pathSoFar.parent then
-                                    pathSoFar = pathSoFar.parent
-                                else
-                                    self:_out("Invalid path: cannot go above root", _theme.error)
-                                    pathSoFar = nil
-                                    break
-                                end
-                            elseif part == "~" or part == "" then
-                                pathSoFar = VFS:GetRoot()
-                            else
-                                local nextDir = VFS:FindChild(pathSoFar, part)
-                                if not nextDir or nextDir.type ~= BD.NT_FOLDER then
-                                    self:_out("Path not found: " .. part, _theme.error)
-                                    pathSoFar = nil
-                                    break
-                                end
-                                pathSoFar = nextDir
-                            end
-                        end
-                        
-                        if pathSoFar then
-                            destParent = pathSoFar
-                        else
-                            destParent = nil
-                        end
+                elseif destParent then
+                    destName = source.name   -- "mv a.txt /"
+                end
+                if arg2:sub(-1) == "/" and destParent and destName ~= source.name then
+                    -- trailing slash means "into this folder"
+                    local folder = VFS:FindChild(destParent, destName)
+                    if folder and folder.type == BD.NT_FOLDER then
+                        destParent = folder
+                        destName = source.name
+                    else
+                        destParent, destName = nil, "path not found: " .. arg2
                     end
                 end
-                
-                if destParent then
-                    -- Check if destination already exists
-                    local existing = VFS:FindChild(destParent, destName)
-                    if existing then
-                        self:_out("Destination already exists: " .. destPath, _theme.error)
+                if not destParent then
+                    self:_out("Error: " .. tostring(destName), _theme.error)
+                else
+                    local ok, err = VFS:Move(source, destParent, destName)
+                    if ok then
+                        self:_out("Moved: " .. arg1 .. " -> " .. VFS:GetPath(source):gsub("^root", "~"), _theme.success)
+                        SaveSystem:Save(OSConfig)
                     else
-                        -- Move the file/folder
-                        local success = VFS:Move(source, destParent, destName)
-                        if success then
-                            self:_out("Moved: " .. arg1 .. " -> " .. destPath, _theme.success)
-                            SaveSystem:Save(OSConfig)
-                        else
-                            self:_out("Error moving file: " .. arg1, _theme.error)
-                        end
+                        self:_out("Error: " .. tostring(err), _theme.error)
                     end
                 end
             end
@@ -430,7 +431,7 @@ function CLI:_execute(cmdStr)
 
     elseif cmd == "run" then
         if not arg1 then
-            self:_out("Usage: run TextPad [file] | run AI | run mixer [file]", _theme.error)
+            self:_out("Usage: run textpad [file] | run ai | run calc | run mixer [clip]", _theme.error)
         elseif arg1:lower() == "textpad" then
             local fileNode = nil
             if arg2 then
@@ -453,6 +454,9 @@ function CLI:_execute(cmdStr)
             if _onLaunch then _onLaunch("TextPad", fileNode) end
         elseif arg1:lower() == "ai" then
             if _onLaunch then _onLaunch("AIChat", nil) end
+        elseif arg1:lower() == "calc" then
+            self:_out("Launching Calculator...", _theme.success)
+            if _onLaunch then _onLaunch("Calculator", nil) end
         elseif arg1:lower() == "mixer" then
             local fileNode = nil
             if arg2 then
@@ -468,7 +472,7 @@ function CLI:_execute(cmdStr)
             if _onLaunch then _onLaunch("RetroMixer", fileNode) end
         else
             self:_out("Unknown app: " .. arg1, _theme.error)
-            self:_out("Available apps: TextPad, AI, mixer", _theme.dim)
+            self:_out("Available apps: textpad, ai, calc, mixer", _theme.dim)
         end
 
     elseif cmd == "game" then
@@ -515,83 +519,25 @@ function CLI:_execute(cmdStr)
         end
 
     elseif cmd == "sound" then
-        if not arg1 then
-            self:_out("Sound System Test", _theme.success)
-            self:_out("Usage: sound <test|boot|error|success>", _theme.output)
-            self:_out("  test    - Play a test tone (440Hz for 500ms)", _theme.output)
-            self:_out("  boot    - Play boot sound (AudioSample if available, else melody)", _theme.output)
-            self:_out("  error   - Play error sound", _theme.output)
-            self:_out("  success - Play success sound", _theme.output)
-            self:_out("  stop    - Stop all sounds", _theme.output)
-            if SoundSystem and SoundSystem:GetVolume() ~= nil then
-                self:_out("Status: Initialized", _theme.success)
-                self:_out("Volume: " .. math.floor(SoundSystem:GetVolume() * 100) .. "%", _theme.output)
-                if SoundSystem:IsPlaying() then
-                    self:_out("Currently playing: Audio", _theme.output)
-                else
-                    self:_out("Currently: Not playing", _theme.dim)
-                end
+        local samples = { boot = "boot.wav", error = "error.wav", success = "success.wav" }
+        local action = arg1 and arg1:lower() or nil
+        if not SoundSystem or not SoundSystem:IsAvailable() then
+            self:_out("Sound system not available (no AudioChip0).", _theme.error)
+        elseif not action then
+            self:_out("Usage: sound <boot|error|success|stop>", _theme.output)
+            self:_out("Volume: " .. math.floor(SoundSystem:GetVolume() * 100) .. "%  " ..
+                (SoundSystem:IsPlaying() and "(playing)" or "(idle)"), _theme.dim)
+        elseif action == "stop" then
+            SoundSystem:Stop()
+            self:_out("Sound stopped", _theme.dim)
+        elseif samples[action] then
+            if SoundSystem:PlaySample(samples[action]) then
+                self:_out("Playing " .. samples[action], _theme.success)
             else
-                self:_out("Status: Not initialized", _theme.error)
+                self:_out(samples[action] .. " not found in ROM", _theme.error)
             end
         else
-            local action = arg1:lower()
-            if SoundSystem and SoundSystem:GetVolume() ~= nil then
-                if action == "test" then
-                    -- For test tone, we need to create a simple AudioSample
-                    -- For now, just show message (SoundSystem doesn't support tone generation directly)
-                    self:_out("Test tone not available - use boot sound instead", _theme.dim)
-                elseif action == "boot" then
-                    -- Try to load boot AudioSample from ROM
-                    local rom = gdt.ROM
-                    local bootAudioSample = nil
-                    if rom and rom.User and rom.User.AudioSamples then
-                        bootAudioSample = rom.User.AudioSamples["boot.wav"]
-                    end
-                    
-                    if bootAudioSample then
-                        SoundSystem:PlayWav(bootAudioSample, false)
-                        self:_out("Playing boot sound", _theme.success)
-                    else
-                        self:_out("Boot sound not found in ROM", _theme.error)
-                    end
-                elseif action == "error" then
-                    -- Error sound - try to find an error sample or use a default
-                    local rom = gdt.ROM
-                    local errorSample = nil
-                    if rom and rom.User and rom.User.AudioSamples then
-                        errorSample = rom.User.AudioSamples["error.wav"]
-                    end
-                    
-                    if errorSample then
-                        SoundSystem:PlayWav(errorSample, false)
-                        self:_out("Playing error sound", _theme.error)
-                    else
-                        self:_out("Error sound not found", _theme.dim)
-                    end
-                elseif action == "success" then
-                    -- Success sound - try to find a success sample or use a default
-                    local rom = gdt.ROM
-                    local successSample = nil
-                    if rom and rom.User and rom.User.AudioSamples then
-                        successSample = rom.User.AudioSamples["success.wav"]
-                    end
-                    
-                    if successSample then
-                        SoundSystem:PlayWav(successSample, false)
-                        self:_out("Playing success sound", _theme.success)
-                    else
-                        self:_out("Success sound not found", _theme.dim)
-                    end
-                elseif action == "stop" then
-                    SoundSystem:Stop()
-                    self:_out("Sound stopped", _theme.dim)
-                else
-                    self:_out("Unknown sound action: " .. action, _theme.error)
-                end
-            else
-                self:_out("Sound system not available", _theme.error)
-            end
+            self:_out("Unknown sound action: " .. action, _theme.error)
         end
 
     else

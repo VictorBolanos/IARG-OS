@@ -148,22 +148,49 @@ end
 -- Convert UTF-8 special chars to custom font sprite bytes
 -- Sprite positions: ñ=row3col31 (char 127) Ñ=row4col0 (char 128) ¿=row4col1 (char 129) ¡=row4col3 (char 130)
 
+local UTF8_MAP = {
+    -- Glyphs that exist in the font (bytes 127-130)
+    {"\195\177", "\127"},  -- ñ
+    {"\195\145", "\128"},  -- Ñ
+    {"\194\191", "\129"},  -- ¿
+    {"\194\161", "\130"},  -- ¡
+    -- Accented letters -> base letter
+    {"\195\161", "a"}, {"\195\160", "a"}, {"\195\162", "a"}, {"\195\164", "a"},
+    {"\195\169", "e"}, {"\195\168", "e"}, {"\195\170", "e"}, {"\195\171", "e"},
+    {"\195\173", "i"}, {"\195\172", "i"}, {"\195\174", "i"}, {"\195\175", "i"},
+    {"\195\179", "o"}, {"\195\178", "o"}, {"\195\180", "o"}, {"\195\182", "o"},
+    {"\195\186", "u"}, {"\195\185", "u"}, {"\195\187", "u"}, {"\195\188", "u"},
+    {"\195\129", "A"}, {"\195\128", "A"}, {"\195\137", "E"}, {"\195\136", "E"},
+    {"\195\141", "I"}, {"\195\140", "I"}, {"\195\147", "O"}, {"\195\146", "O"},
+    {"\195\154", "U"}, {"\195\153", "U"}, {"\195\156", "U"},
+    {"\195\167", "c"}, {"\195\135", "C"},
+    -- Typographic punctuation -> ASCII
+    {"\226\128\152", "'"}, {"\226\128\153", "'"},
+    {"\226\128\156", '"'}, {"\226\128\157", '"'},
+    {"\226\128\147", "-"}, {"\226\128\148", "-"},
+    {"\226\128\166", "..."}, {"\194\160", " "},
+}
+
 function Utils:FixEncoding(s)
-    s = s:gsub("\195\177", "\127")  -- ñ (row3col31)
-    s = s:gsub("\195\145", "\128")  -- Ñ (row4col0)
-    s = s:gsub("\194\191", "\129")  -- ¿ (row4col1)
-    s = s:gsub("\194\161", "\130")  -- ¡ (row4col3)
-    s = s:gsub("\195\161", "a")
-    s = s:gsub("\195\169", "e")
-    s = s:gsub("\195\173", "i")
-    s = s:gsub("\195\179", "o")
-    s = s:gsub("\195\186", "u")
-    s = s:gsub("\195\129", "A")
-    s = s:gsub("\195\137", "E")
-    s = s:gsub("\195\141", "I")
-    s = s:gsub("\195\147", "O")
-    s = s:gsub("\195\154", "U")
-    s = s:gsub("\195\188", "u")
+    for _, pair in ipairs(UTF8_MAP) do
+        s = s:gsub(pair[1], pair[2])
+    end
+    -- Any other multi-byte UTF-8 sequence (emoji, symbols...) has no glyph
+    s = s:gsub("[\240-\244][\128-\191][\128-\191][\128-\191]", "?")
+    s = s:gsub("[\224-\239][\128-\191][\128-\191]", "?")
+    s = s:gsub("[\194-\223][\128-\191]", "?")
+    return s
+end
+
+-- Inverse of the font glyph bytes: turns the custom bytes 127-130 back into
+-- UTF-8 so text typed on the gadget can be sent to web APIs.
+function Utils:ToUTF8(s)
+    s = s:gsub("\127", "\195\177")  -- ñ
+    s = s:gsub("[\128-\130]", {
+        ["\128"] = "\195\145",      -- Ñ
+        ["\129"] = "\194\191",      -- ¿
+        ["\130"] = "\194\161",      -- ¡
+    })
     return s
 end
 
@@ -205,15 +232,7 @@ function Utils:DrawText(video, font, x, y, txt, col)
     if not font or not video then return end
     for i = 1, #txt do
         local ch = txt:sub(i, i)
-        local bv = ch:byte()
-        local sx, sy
-        -- Special chars 127-130 use custom sprite positions
-        if bv == 127 then sx, sy = 31, 3
-        elseif bv == 128 then sx, sy = 0, 4
-        elseif bv == 129 then sx, sy = 1, 4
-        elseif bv == 130 then sx, sy = 2, 4
-        else sx = bv % 32; sy = math.floor(bv / 32)
-        end
+        local sx, sy = Utils:GetSpriteCoords(ch)
         video:DrawSprite(vec2(x + (i-1)*BD.CHAR_W, y), font, sx, sy, col, color.clear)
     end
 end

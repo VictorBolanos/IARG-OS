@@ -23,6 +23,11 @@ local _theme = nil
 local _onClose = nil
 local _audioChip = nil
 
+-- Forward declarations: these are defined further down but used by closures
+-- created earlier (otherwise Luau resolves them as nil globals).
+local playNoteDirect, playSynthNoteDirect, getAudioSample, playNoteFromROM
+local nextChannel = 1
+
 -- Note to WAV file mapping (MOVED UP - must be defined before functions that use it)
 local noteToWav = {
     -- Octava 2
@@ -64,37 +69,9 @@ local modeSettings = {
 -- SoundSystem integration
 local retroSoundSystem = {
     playNote = function(noteName, mode, channel)
-        -- Use SoundSystem instead of direct AudioChip access
-        if SoundSystem and SoundSystem:GetVolume() ~= nil then
-            -- Get WAV filename for this note
-            local wavFile = noteToWav[noteName]
-            if not wavFile then
-                print("ERROR: Unknown note: " .. noteName)
-                return false
-            end
-            
-            -- Load note sample from ROM
-            local noteSample = nil
-            pcall(function()
-                noteSample = gdt.ROM.User.AudioSamples[wavFile]
-            end)
-            
-            if not noteSample then
-                print("ERROR: Sample not found: " .. wavFile)
-                return false
-            end
-            
-            -- Play using SoundSystem
-            local success = SoundSystem:PlayWav(noteSample, false)
-            if success then
-                print("SOUND: Playing " .. noteName .. " (mode " .. mode .. ")")
-            end
-            
-            return success
-        else
-            -- Fallback to direct AudioChip if SoundSystem not available
-            return playNoteDirect(noteName, mode, channel)
-        end
+        -- Always use AudioChip directly with specific channel
+        -- so multiple rows play simultaneously (multichannel)
+        return playNoteDirect(noteName, mode, channel)
     end,
     
     stopNote = function(channel)
@@ -123,11 +100,11 @@ local retroSoundSystem = {
 }
 
 -- Fallback functions for direct AudioChip access (if SoundSystem not available)
-local function playNoteDirect(noteName, mode, channel)
+function playNoteDirect(noteName, mode, channel)
     -- Get WAV filename for this note
     local wavFile = noteToWav[noteName]
     if not wavFile then
-        print("ERROR: Unknown note: " .. noteName)
+        log("ERROR: Unknown note: " .. noteName)
         return false
     end
     
@@ -138,7 +115,7 @@ local function playNoteDirect(noteName, mode, channel)
     end)
     
     if not noteSample then
-        print("ERROR: Sample not found: " .. wavFile)
+        log("ERROR: Sample not found: " .. wavFile)
         return false
     end
     
@@ -156,48 +133,19 @@ local function playNoteDirect(noteName, mode, channel)
     return false
 end
 
-local function playSynthNoteDirect(frequency, waveform)
+function playSynthNoteDirect(frequency, waveform)
     -- Get AudioSample for this note
     local audioSample = getAudioSample(frequency, waveform)
     
-    -- Debug: Audio sample creation
-    if CLI and CLI._out then
-        CLI:_out("FREQ: " .. math.floor(frequency) .. "Hz, WAVE: " .. waveform, Color(0, 255, 255))
-    end
-    
-    -- Play on AudioChip - Simple and direct like SoundSystem
     if _audioChip and audioSample then
-        -- Find available channel
         local channel = nextChannel
         nextChannel = (nextChannel % _audioChip.ChannelsCount) + 1
-        
-        -- Debug: AudioChip info
-        if CLI and CLI._out then
-            CLI:_out("AUDIO: Channel " .. channel .. "/" .. _audioChip.ChannelsCount, Color(0, 255, 0))
-        end
-        
-        -- Stop any existing sound on this channel
         _audioChip:Stop(channel)
-        
-        -- Play note - Direct call like SoundSystem
         local success = _audioChip:Play(audioSample, channel)
-        
-        -- Set volume
-        _audioChip:SetChannelVolume(50, channel)  -- 50% volume
-        
-        -- Debug: Sound played
-        if CLI and CLI._out then
-            CLI:_out("PLAYED: Note on channel " .. channel, Color(0, 255, 0))
-        end
-        
+        _audioChip:SetChannelVolume(50, channel)
         return success
-    else
-        -- Debug: No AudioChip or sample
-        if CLI and CLI._out then
-            CLI:_out("ERROR: No AudioChip=" .. tostring(_audioChip ~= nil) .. " or sample=" .. tostring(audioSample ~= nil), Color(255, 0, 0))
-        end
-        return false
     end
+    return false
 end
 
 ---------------------------------------------------------------------------
@@ -621,17 +569,13 @@ end
 ---------------------------------------------------------------------------
 -- Audio Processing with AudioChip
 local audioSamples = {}  -- Cache of generated AudioSamples
-local nextChannel = 1
+-- (nextChannel is declared near the top of the file)
 
 -- Create or get cached AudioSample
-local function getAudioSample(frequency, waveform)
+function getAudioSample(frequency, waveform)
     local key = string.format("%.0f_%s", frequency, waveform)
     
     if not audioSamples[key] then
-        -- Debug: Creating new AudioSample
-        if CLI and CLI._out then
-            CLI:_out("CREATE: New AudioSample " .. key, Color(255, 255, 255))
-        end
         
         -- Generate AudioSample data - Ultra short for testing
         local samples = {}
@@ -654,15 +598,8 @@ local function getAudioSample(frequency, waveform)
             if byteSample < minVal then minVal = byteSample end
             if byteSample > maxVal then maxVal = byteSample end
             
-            -- Debug first few samples
-            if i <= 5 and CLI and CLI._out then
-                CLI:_out("SAMPLE " .. i .. ": byte=" .. byteSample, Color(200, 200, 200))
-            end
         end
         
-        if CLI and CLI._out then
-            CLI:_out("GENERATED: " .. numSamples .. " byte samples for " .. frequency .. "Hz (range: " .. minVal .. "-" .. maxVal .. ")", Color(255, 255, 0))
-        end
         
         -- Create AudioSample
         local success, result = pcall(function()
@@ -670,20 +607,10 @@ local function getAudioSample(frequency, waveform)
         end)
         if success then
             audioSamples[key] = result
-            if CLI and CLI._out then
-                CLI:_out("OK: AudioSample created! Samples: " .. #samples, Color(0, 255, 0))
-            end
         else
-            if CLI and CLI._out then
-                CLI:_out("FAIL: AudioSample error! " .. tostring(result), Color(255, 0, 0))
-            end
             return nil
         end
     else
-        -- Debug: Using cached AudioSample
-        if CLI and CLI._out then
-            CLI:_out("CACHE: Using existing " .. key, Color(150, 150, 150))
-        end
     end
     
     return audioSamples[key]
@@ -837,18 +764,17 @@ end
 ---------------------------------------------------------------------------
 -- Utility Functions
 
+local themeAliases = {
+    bg_desktop = "bg", bg_panel = "bg", bg_hover = "bg",
+    text_primary = "text", text_accent = "text", border_focus = "text",
+    text_secondary = "dim", border = "dim",
+    text_success = "success", text_warning = "error",
+}
+
 local function getThemeColor(colorName)
     if not _theme then return Color(255, 255, 255) end
-    
-    local colors = {
-        text = _theme.text or Color(255, 255, 255),
-        dim = _theme.dim or Color(150, 150, 150),
-        success = _theme.success or Color(100, 255, 100),
-        error = _theme.error or Color(255, 100, 100),
-        bg = _theme.bg or Color(0, 0, 0)
-    }
-    
-    return colors[colorName] or colors.text
+    local key = themeAliases[colorName] or colorName
+    return _theme[key] or _theme.text or Color(255, 255, 255)
 end
 
 local function tp(x, y, txt, col)
@@ -862,50 +788,6 @@ end
 
 ---------------------------------------------------------------------------
 -- Drawing Functions
-
-local function drawMainInterface()
-    -- Clear screen
-    _video:FillRect(vec2(0, BD.CONTENT_Y), vec2(_video.Width - 1, _video.Height - 1), getThemeColor("bg"))
-    
-    -- Title
-    tp(10, BD.CONTENT_Y + 2, "RETROWAVE 3000 - PROFESSIONAL SYNTHESIZER", getThemeColor("success"))
-    
-    -- Current parameters display
-    local y = BD.CONTENT_Y + 12
-    tp(10, y, "WAVE: " .. synthState.waveform:upper() .. 
-           "  FILTER: " .. synthState.filterType:upper() .. 
-           "  REVERB: " .. synthState.reverbType:upper() .. 
-           "  DELAY: " .. synthState.delayType:upper(), getThemeColor("text"))
-    
-    y = y + 8
-    tp(10, y, "ATTACK: " .. string.format("%.2f", synthState.attack) .. 
-           "  DECAY: " .. string.format("%.2f", synthState.decay) .. 
-           "  SUSTAIN: " .. string.format("%.2f", synthState.sustain) .. 
-           "  RELEASE: " .. string.format("%.2f", synthState.release), getThemeColor("text"))
-    
-    -- Draw sequencer grid (deprecated - using new grid system)
-    y = y + 12
-    tp(10, y, "SEQUENCER - GRID SYSTEM", getThemeColor("success"))
-    y = y + 8
-    
-    -- Performance monitor
-    y = gridY + 8 * cellHeight + 8
-    tp(10, y, "ACTIVE VOICES: " .. synthState.activeVoices .. "/8" .. 
-           "  CPU: " .. synthState.cpuUsage .. "%" .. 
-           "  MEMORY: " .. string.format("%.1f", synthState.memoryUsage) .. "KB", getThemeColor("text"))
-    
-    -- Current preset and tempo
-    y = y + 8
-    local currentPresetData = presets[synthState.currentPreset]
-    tp(10, y, "PRESET: " .. synthState.currentPreset .. "/16 - \"" .. currentPresetData.name .. "\"" .. 
-           "  TEMPO: " .. sequencer.bpm .. " BPM", getThemeColor("text"))
-    
-    -- Mode indicator
-    y = y + 8
-    tp(10, y, "MODE: " .. synthState.mode:upper() .. 
-           "  OCTAVE: " .. (4 + synthState.octaveOffset) .. 
-           "  SUSTAIN: " .. (synthState.sustain and "ON" or "OFF"), getThemeColor("text"))
-end
 
 local function drawHelpScreen()
     -- Clear screen
@@ -1117,7 +999,7 @@ local keyToNote = {
 }
 
 -- Play note function using retroSoundSystem with mode settings
-local function playNoteFromROM(noteName, mode, channel)
+function playNoteFromROM(noteName, mode, channel)
     -- Use retroSoundSystem instead of direct AudioChip access
     return retroSoundSystem.playNote(noteName, mode, channel)
 end
@@ -1168,7 +1050,8 @@ local function addNewColumn()
         sequencer.grid[channel][sequencer.totalColumns] = {
             active = false,
             note = nil,
-            mode = 1
+            mode = 1,
+            duration = 0.5
         }
     end
 end
@@ -1186,6 +1069,71 @@ local function clearGrid()
             sequencer.grid[channel][column].note = nil
             sequencer.grid[channel][column].mode = 1
             sequencer.grid[channel][column].duration = 0.5
+        end
+    end
+end
+
+-- Parses a .wavy clip (the text written by executeSaveWithFileName).
+-- Retro Gadgets has no load(), so the format is read line by line.
+-- Returns {totalColumns, bpm, grid[channel][column] = cell} or nil.
+local function parseClip(text)
+    if not text or text == "" then return nil end
+    local totalColumns, bpm = nil, nil
+    local lines = {}
+    for line in text:gmatch("[^\r\n]+") do
+        line = trim(line)
+        table.insert(lines, line)
+        if line:find("^totalColumns%s*=%s*%d+") then
+            totalColumns = tonumber(line:match("^totalColumns%s*=%s*(%d+)"))
+        elseif line:find("^bpm%s*=%s*%d+") then
+            bpm = tonumber(line:match("^bpm%s*=%s*(%d+)"))
+        end
+    end
+    if not totalColumns then return nil end
+
+    local grid = {}
+    for channel = 1, 8 do grid[channel] = {} end
+    local ch, col, cell = nil, nil, nil
+    for _, line in ipairs(lines) do
+        local c, k = line:match("^grid%[(%d+)%]%[(%d+)%]%s*=%s*{")
+        if c then
+            ch, col = tonumber(c), tonumber(k)
+            cell = { active = false, note = nil, mode = 1, duration = 0.5 }
+        elseif cell then
+            local active = line:match("^active%s*=%s*(%w+)")
+            local note   = line:match('^note%s*=%s*"([^"]*)"')
+            local mode   = line:match("^mode%s*=%s*(%d+)")
+            local dur    = line:match("^duration%s*=%s*([%d%.]+)")
+            if active then cell.active = (active == "true")
+            elseif note then cell.note = note
+            elseif mode then cell.mode = tonumber(mode)
+            elseif dur then cell.duration = tonumber(dur) or 0.5
+            elseif line:find("^}") then
+                if grid[ch] then grid[ch][col] = cell end
+                ch, col, cell = nil, nil, nil
+            end
+        end
+    end
+    return { totalColumns = totalColumns, bpm = bpm or 120, grid = grid }
+end
+
+-- Copies parsed clip data into the sequencer (growing it if needed)
+local function applyClip(clipData)
+    local requiredColumns = clipData.totalColumns or 8
+    while sequencer.totalColumns < requiredColumns do
+        addNewColumn()
+    end
+    sequencer.bpm = clipData.bpm or sequencer.bpm
+    clearGrid()
+    for channel = 1, 8 do
+        for column, cellData in pairs(clipData.grid[channel] or {}) do
+            local cell = sequencer.grid[channel] and sequencer.grid[channel][column]
+            if cell then
+                cell.active   = cellData.active or false
+                cell.note     = cellData.note
+                cell.mode     = cellData.mode or 1
+                cell.duration = cellData.duration or 0.5
+            end
         end
     end
 end
@@ -1235,9 +1183,7 @@ local function executeSaveWithFileName(filename)
     local existingFile = VFS:FindChild(cwd, filename)
     
     if existingFile then
-        print("OVERWRITE: Updating existing file " .. filename)
     else
-        print("CREATE: Creating new file " .. filename)
     end
     
     -- Create clip data structure
@@ -1274,16 +1220,13 @@ local function executeSaveWithFileName(filename)
             clipString = clipString .. "grid[" .. channel .. "][" .. column .. "] = {\n"
             clipString = clipString .. "  active = " .. tostring(cell.active) .. ",\n"
             clipString = clipString .. "  note = " .. (cell.note and "\"" .. cell.note .. "\"" or "nil") .. ",\n"
-            clipString = clipString .. "  mode = " .. cell.mode .. ",\n"
-            clipString = clipString .. "  duration = " .. cell.duration .. "\n"
+            clipString = clipString .. "  mode = " .. tostring(cell.mode or 1) .. ",\n"
+            clipString = clipString .. "  duration = " .. tostring(cell.duration or 0.5) .. "\n"
             clipString = clipString .. "}\n"
         end
     end
     
     -- Debug: Print what we're saving
-    print("DEBUG: Saving clip with " .. sequencer.totalColumns .. " columns, BPM: " .. sequencer.bpm)
-    print("CLIP STRING LENGTH: " .. #clipString)
-    print("CLIP CONTENTS: " .. clipString:sub(1, 300) .. (clipString:len() > 300 and "..." or ""))
     -- Count active notes
     local activeNotes = 0
     for channel = 1, 8 do
@@ -1293,7 +1236,6 @@ local function executeSaveWithFileName(filename)
             end
         end
     end
-    print("DEBUG: Total active notes: " .. activeNotes)
     
     -- Save to VFS (create or overwrite)
     if VFS and VFS.CreateFile then
@@ -1340,7 +1282,7 @@ end
 local function startSaveDialog()
     -- If we have a current file, save directly without asking
     if currentFileName and currentFileName ~= "" then
-        print("QUICK SAVE: Saving to " .. currentFileName)
+        log("QUICK SAVE: Saving to " .. currentFileName)
         executeSaveWithFileName(currentFileName)
         return
     end
@@ -1377,9 +1319,6 @@ end
 
 -- Function to start load input dialog
 local function startLoadDialog()
-    if CLI and CLI._out then
-        CLI:_out("DEBUG: startLoadDialog() called", Color(255, 255, 0))
-    end
     inputMode = "load"
     inputText = ""
     inputCursor = 0
@@ -1414,17 +1353,11 @@ end
 
 -- Function to execute load (when user presses Enter in load dialog)
 local function executeLoad()
-    if CLI and CLI._out then
-        CLI:_out("DEBUG: executeLoad() called with inputText: '" .. inputText .. "'", Color(255, 255, 0))
-    end
     local filename = inputText:match("^%s*(.-)%s*$")  -- Trim whitespace
     
     -- Clear any previous error
     inputError = ""
     
-    if CLI and CLI._out then
-        CLI:_out("DEBUG: Processing filename: '" .. (filename or "nil") .. "'", Color(255, 255, 0))
-    end
     
     if filename and filename ~= "" then
         -- Add .wavy extension if not present (user might type "hola" or "hola.wavy")
@@ -1443,60 +1376,13 @@ local function executeLoad()
                 local clipString = fileNode.data
                 
                 if clipString and clipString ~= "" then
-                    -- Execute the string to get clip data
-                    local success, clipData = pcall(function()
-                        return load(clipString)()
-                    end)
-                    
+                    local success, clipData = pcall(parseClip, clipString)
+
                     if success and clipData then
-                        -- Check version compatibility
-                        if clipData.version ~= "1.0" then
-                            if CLI and CLI._out then
-                                CLI:_out("VERSION WARNING: Loading clip version " .. (clipData.version or "unknown"), Color(255, 255, 100))
-                            end
-                        end
-                        
-                        -- Expand columns if needed
-                        local requiredColumns = clipData.totalColumns or 8
-                        if requiredColumns > sequencer.totalColumns then
-                            -- Add missing columns
-                            for i = sequencer.totalColumns + 1, requiredColumns do
-                                addNewColumn()
-                            end
-                        end
-                        
-                        -- Load BPM if available
-                        if clipData.bpm then
-                            sequencer.bpm = clipData.bpm
-                        end
-                        
-                        -- Load grid data
-                        for channel = 1, 8 do
-                            if clipData.grid[channel] then
-                                for column = 1, requiredColumns do
-                                    if clipData.grid[channel][column] then
-                                        local cellData = clipData.grid[channel][column]
-                                        sequencer.grid[channel][column] = {
-                                            active = cellData.active or false,
-                                            note = cellData.note,
-                                            mode = cellData.mode or 1
-                                        }
-                                    end
-                                end
-                            end
-                        end
-                        
-                        -- Save system state (like TextPad)
-                        local saved = SaveSystem:Save(OSConfig)
-                        if saved then
-                            if CLI and CLI._out then
-                                CLI:_out("CLIP LOADED: " .. filename .. " (" .. requiredColumns .. " columns, BPM: " .. (clipData.bpm or 120) .. ")", Color(100, 255, 100))
-                            end
-                        else
-                            if CLI and CLI._out then
-                                CLI:_out("LOAD ERROR: Could not save system state", Color(255, 100, 100))
-                            end
-                            inputError = "System save failed"
+                        applyClip(clipData)
+                        currentFileName = filename
+                        if CLI and CLI._out then
+                            CLI:_out("CLIP LOADED: " .. filename .. " (" .. clipData.totalColumns .. " columns, BPM: " .. clipData.bpm .. ")", Color(100, 255, 100))
                         end
                         
                     else
@@ -1546,33 +1432,6 @@ local function playColumn(column)
     end
 end
 
--- Helper function to get theme color with fallback (like Chess and Tetris)
-local function getThemeColor(colorName)
-    -- Use actual theme properties from IARG Classic
-    if colorName == "bg_desktop" then
-        return _theme.bg or Color(18, 18, 32)
-    elseif colorName == "text_primary" then
-        return _theme.text or Color(220, 220, 240)
-    elseif colorName == "text_secondary" then
-        return _theme.dim or Color(130, 130, 155)
-    elseif colorName == "text_accent" then
-        return _theme.text or Color(80, 200, 255) -- Use text as accent
-    elseif colorName == "text_success" then
-        return _theme.success or Color(80, 220, 120)
-    elseif colorName == "text_warning" then
-        return _theme.error or Color(255, 200, 60)
-    elseif colorName == "bg_panel" then
-        return _theme.bg or Color(12, 12, 24)
-    elseif colorName == "bg_hover" then
-        return _theme.bg or Color(38, 38, 70)
-    elseif colorName == "border" then
-        return _theme.dim or Color(55, 55, 80)
-    elseif colorName == "border_focus" then
-        return _theme.text or Color(80, 200, 255)
-    else
-        return _theme.text or Color(255, 255, 255) -- Default fallback
-    end
-end
 
 local function drawMainInterface()
     -- Clear screen with theme background (with fallback)
@@ -1602,10 +1461,10 @@ local function drawMainInterface()
     -- Add column system info
     statusText = statusText .. " | COLS:" .. sequencer.totalColumns
     if sequencer.scrollOffset > 0 then
-        statusText = statusText .. " ◄"
+        statusText = statusText .. " "
     end
     if sequencer.scrollOffset < sequencer.totalColumns - sequencer.visibleColumns then
-        statusText = statusText .. " ►"
+        statusText = statusText .. " "
     end
     
     -- Add selector lock status
@@ -1639,10 +1498,6 @@ local function drawMainInterface()
         -- Channel label
         tp(10, y, "CH" .. channel, getThemeColor("text_accent"))
         
-        -- Debug: Show channel position
-        if CLI and CLI._out and channel == 1 then
-            CLI:_out("GRID: Channel 1 at y=" .. y .. " gridStartY=" .. gridStartY, Color(255, 255, 0))
-        end
         
         -- Grid cells - using extended column system
         for step = 1, sequencer.visibleColumns do
@@ -1651,10 +1506,6 @@ local function drawMainInterface()
                 local x = gridStartX + (step-1) * cellWidth
                 local cell = sequencer.grid[channel][actualColumn]
             
-            -- Debug: First cell
-            if CLI and CLI._out and channel == 1 and step == 1 then
-                CLI:_out("GRID: Cell 1,1 at x=" .. x .. " y=" .. y .. " size=" .. cellWidth .. "x" .. cellHeight, Color(255, 255, 0))
-            end
             
             -- Cell background - Theme colors based on active state, with playback indicator
             if cell.active then
@@ -1774,29 +1625,20 @@ local function drawMainInterface()
         local controlY = BD.CONTENT_Y + 140 -- Moved up 5px for visibility
         tp(10, controlY, "Q-P,A-L,Z-C:Notes | 1-5:Modes | Arrows:Nav | Space:Play | Enter:Toggle", getThemeColor("text_secondary"))
         local controlY2 = controlY + 7
-        tp(10, controlY2, "Ctrl+S:Save | Ctrl+O:Load | Ctrl+N:AddCol | Ctrl+◄►:Scroll | Ctrl+C:Clear | Delete:ClearCell", getThemeColor("text_secondary"))
+        tp(10, controlY2, "Ctrl+S:Save | Ctrl+O:Load | Ctrl+N:AddCol | Ctrl+:Scroll | Ctrl+C:Clear | Delete:ClearCell", getThemeColor("text_secondary"))
     end
     
     -- Debug: Show activeApp status
-    if CLI and CLI._out then
-        CLI:_out("DRAW: RetroMixer Grid Sequencer drawing!", Color(0, 255, 0))
-    end
 end
 
 ---------------------------------------------------------------------------
 -- Main Draw Function
 function RetroMixer:Draw()
     if not _video then 
-        if CLI and CLI._out then
-            CLI:_out("DRAW: No _video available!", Color(255, 0, 0))
-        end
         return 
     end
     
     -- Debug: Always show we're drawing
-    if CLI and CLI._out then
-        CLI:_out("DRAW: RetroMixer Draw() called!", Color(0, 255, 255))
-    end
     
     -- Draw interface directly without pcall
     if synthState.showHelp then
@@ -1813,7 +1655,7 @@ end
 
 -- Voice allocation for polyphony
 local voices = {}
-local nextChannel = 0
+-- (nextChannel is declared near the top of the file)
 local maxVoices = 8
 
 -- Help System (global scope for access in drawHelpScreen)
@@ -1923,9 +1765,6 @@ function RetroMixer:HandleKey(name, shift, ctrl)
             return
         elseif name == "O" then
             -- Start load dialog
-            if CLI and CLI._out then
-                CLI:_out("DEBUG: Ctrl+O detected - starting load dialog", Color(255, 255, 0))
-            end
             startLoadDialog()
             return
         elseif name == "N" then
@@ -2086,9 +1925,6 @@ end
 function RetroMixer:HandleMouse(button, x, y, buttonDown)
     -- Check if clicking on TEST SOUND button (bigger: 10-120, CONTENT_Y+50 to CONTENT_Y+75)
     if buttonDown and x >= 10 and x <= 120 and y >= BD.CONTENT_Y + 50 and y <= BD.CONTENT_Y + 75 then
-        if CLI and CLI._out then
-            CLI:_out("MOUSE: TEST SOUND button clicked!", Color(255, 255, 0))
-        end
         
         -- Test sound directly
         playNoteFromROM("C4", 100)
@@ -2140,8 +1976,6 @@ end
 ---------------------------------------------------------------------------
 -- Initialization
 function RetroMixer:Init(video, font, theme, onClose, fileNode)
-    print("=== RETROMIXER INIT CALLED ===")
-    print("fileNode:", fileNode and "EXISTS" or "NIL")
     
     _video = video
     _font = font
@@ -2150,158 +1984,14 @@ function RetroMixer:Init(video, font, theme, onClose, fileNode)
     
     -- Load clip if fileNode is provided (like TextPad)
     if fileNode and fileNode.data and fileNode.data ~= "" then
-        print("Loading clip: " .. fileNode.name)
-        print("FILE DATA LENGTH: " .. #fileNode.data)
-        print("FILE CONTENTS: " .. fileNode.data:sub(1, 200) .. (fileNode.data:len() > 200 and "..." or ""))
+        log("Loading clip: " .. fileNode.name)
         
-        -- Parse the simple format (manual parsing)
-        local clipData = {}
-        local success = true
-        
-        -- Initialize defaults
-        local totalColumns = 8
-        local bpm = 120
-        local grid = {}
-        
-        -- Parse the file manually (no load() needed)
-        local lines = {}
-        for line in fileNode.data:gmatch("[^\r\n]+") do
-            table.insert(lines, line)
-        end
-        
-        for _, line in ipairs(lines) do
-            line = trim(line)
-            if line:sub(1, 1) == "-" then
-                -- Comment line, skip
-            elseif line:find("^totalColumns%s*=%s*(%d+)") then
-                totalColumns = tonumber(line:match("^totalColumns%s*=%s*(%d+)"))
-            elseif line:find("^bpm%s*=%s*(%d+)") then
-                bpm = tonumber(line:match("^bpm%s*=%s*(%d+)"))
-            end
-        end
-        
-        -- Initialize grid structure
-        for channel = 1, 8 do
-            grid[channel] = {}
-            for column = 1, totalColumns do
-                grid[channel][column] = {
-                    active = false,
-                    note = nil,
-                    mode = 1,
-                    duration = 0.5
-                }
-            end
-        end
-        
-        -- Parse grid data
-        local currentChannel = nil
-        local currentColumn = nil
-        local currentCell = nil
-        
-        for _, line in ipairs(lines) do
-            line = trim(line)
-            
-            if line:find("^grid%[(%d+)%]%s*=%s*{}") then
-                currentChannel = tonumber(line:match("^grid%[(%d+)%]"))
-            elseif currentChannel and line:find("^grid%[%d+%]%[(%d+)%]%s*=%s*{") then
-                currentColumn = tonumber(line:match("^grid%[%d+%]%[(%d+)%]"))
-                currentCell = {}
-            elseif currentChannel and currentColumn and line:find("^%s*active%s*=%s*(%w+)") then
-                local activeStr = line:match("^%s*active%s*=%s*(%w+)")
-                currentCell.active = (activeStr == "true")
-            elseif currentChannel and currentColumn and line:find("^%s*note%s*=%s*\"(.*)\"") then
-                local note = line:match("^%s*note%s*=%s*\"(.*)\"")
-                currentCell.note = note ~= "nil" and note or nil
-            elseif currentChannel and currentColumn and line:find("^%s*mode%s*=%s*(%d+)") then
-                currentCell.mode = tonumber(line:match("^%s*mode%s*=%s*(%d+)"))
-            elseif currentChannel and currentColumn and line:find("^%s*duration%s*=%s*(%d+%.%d+)") then
-                currentCell.duration = tonumber(line:match("^%s*duration%s*=%s*(%d+%.%d+)"))
-            elseif currentChannel and currentColumn and line:find("^%s*duration%s*=%s*(%d+)") then
-                currentCell.duration = tonumber(line:match("^%s*duration%s*=%s*(%d+)"))
-            elseif currentChannel and currentColumn and line:find("^}$") then
-                -- End of cell definition
-                if currentCell then
-                    grid[currentChannel][currentColumn] = currentCell
-                end
-                currentCell = nil
-                currentColumn = nil
-            end
-        end
-        
-        clipData = {
-            totalColumns = totalColumns,
-            bpm = bpm,
-            grid = grid
-        }
-        
-        print("PARSED: totalColumns=" .. totalColumns .. " bpm=" .. bpm)
-        print("GRID CELLS: " .. #grid .. " channels")
-        
-        print("LOAD RESULT: success=" .. tostring(success))
-        
-        if success and clipData then
-            -- Debug: Print what we're loading
-            print("DEBUG: Loading clip with " .. (clipData.totalColumns or "unknown") .. " columns, BPM: " .. (clipData.bpm or "unknown"))
-            -- Count active notes in loaded data
-            local activeNotes = 0
-            if clipData.grid then
-                for channel = 1, 8 do
-                    if clipData.grid[channel] then
-                        for column, cellData in pairs(clipData.grid[channel]) do
-                            if cellData.active then
-                                activeNotes = activeNotes + 1
-                            end
-                        end
-                    end
-                end
-            end
-            print("DEBUG: Total active notes in file: " .. activeNotes)
-            
-            -- Expand columns if needed
-            local requiredColumns = clipData.totalColumns or 8
-            if requiredColumns > sequencer.totalColumns then
-                -- Add missing columns
-                for i = sequencer.totalColumns + 1, requiredColumns do
-                    addNewColumn()
-                end
-            end
-            
-            -- Load BPM if available
-            if clipData.bpm then
-                sequencer.bpm = clipData.bpm
-            end
-            
-            -- Clear grid first
-            clearGrid()
-            
-            -- Load the clip data
-            local loadedCells = 0
-            for channel = 1, 8 do
-                if clipData.grid and clipData.grid[channel] then
-                    for column, cellData in pairs(clipData.grid[channel]) do
-                        if sequencer.grid[channel] and sequencer.grid[channel][column] then
-                            sequencer.grid[channel][column].active = cellData.active or false
-                            sequencer.grid[channel][column].note = cellData.note
-                            sequencer.grid[channel][column].mode = cellData.mode or 1
-                            sequencer.grid[channel][column].duration = cellData.duration or 0.5
-                            loadedCells = loadedCells + 1
-                            
-                            -- Debug: Print each loaded cell
-                            if cellData.active then
-                                print("DEBUG: Loaded CH" .. channel .. " COL" .. column .. " note:" .. (cellData.note or "nil") .. " mode:" .. (cellData.mode or 1))
-                            end
-                        end
-                    end
-                end
-            end
-            
-            print("DEBUG: Total cells processed: " .. loadedCells)
-            
-            print("LOADED: " .. fileNode.name .. " (loaded successfully)")
-            -- Update current filename for quick save
+        local ok, clipData = pcall(parseClip, fileNode.data)
+        if ok and clipData then
+            applyClip(clipData)
             currentFileName = fileNode.name
         else
-            print("LOAD ERROR: Invalid clip format in " .. fileNode.name)
+            log("LOAD ERROR: Invalid clip format in " .. fileNode.name)
         end
     end
     

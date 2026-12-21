@@ -3,38 +3,46 @@
 --
 -- HARDWARE:
 --   CPU0          -- this script
---   VideoChip0    -- screen 336x224
+--   VideoChip0    -- screen 336x160
 --   FlashMemory0  -- MEDIUM or LARGE
 --   ROM           -- assets
---   RealityChip0  -- real-time clock
+--   RealityChip   -- real-time clock
 --   KeyboardChip0 -- keyboard (CPU0 EventChannel1)
---   Mouse0        -- mouse (CPU0 EventChannel3)
+--   Wifi0         -- network for AIChat (CPU0 EventChannel2)
+--   Mouse0        -- mouse (CPU0 EventChannel3, optional)
 --   AudioChip0    -- audio (optional)
 --
--- CODE ASSETS (.lua):
---   BD.lua, VFS.lua, SaveSystem.lua, Topbar.lua, CLI.lua, TextPad.lua, Chess.lua
+-- CODE ASSETS (.lua), paths from the gadget root:
+--   Scripts/Data/   BD
+--   Scripts/Core/   Utils, VFS, SaveSystem, SoundSystem
+--   Scripts/Shell/  Topbar, CLI
+--   Scripts/Apps/   TextPad, AIChat, Calculator, SysInfo, RetroMixer
+--   Scripts/Games/  Tetris, Chess
 --
--- ASSETS SPRITESHEET (.png):
---   fontPrincipal.png  -- text font 4x7 px (Tprint)
---   sprOsLogoSmall.png -- logo 24x12 px
---   sprSystem.png      -- 9x9 px icons (clock, folder, file)
+-- SPRITESHEETS (.png):
+--   Img/Fonts/fontPrincipal.png   -- text font, 5x8 cells, 4x7 glyphs
+--   Img/Fonts/fontLight.png       -- same font without outline (unused)
+--   Img/System/sprOsLogoSmall.png -- topbar logo 24x10 px
+--   Img/System/sprSystem.png      -- 9x9 px icons (clock, folder, file)
+--   Img/Games/sprChess.png        -- 16x16 chess pieces
 ---------------------------------------------------------------------------
 
 -- Root-level requires
 -- Load all modules as globals so they are visible to each other
-BD          = require("BD.lua")
-Utils       = require("Utils.lua")
-VFS         = require("VFS.lua")
-SaveSystem  = require("SaveSystem.lua")
-SoundSystem = require("SoundSystem.lua")
-Topbar      = require("Topbar.lua")
-CLI         = require("CLI.lua")
-TextPad     = require("TextPad.lua")
-AIChat      = require("AIChat.lua")
-Tetris      = require("Tetris.lua")
-Chess       = require("Chess.lua")
-SystemInfo  = require("SysInfo.lua")
-RetroMixer  = require("RetroMixer.lua")
+BD          = require("/Scripts/Data/BD.lua")
+Utils       = require("/Scripts/Core/Utils.lua")
+VFS         = require("/Scripts/Core/VFS.lua")
+SaveSystem  = require("/Scripts/Core/SaveSystem.lua")
+SoundSystem = require("/Scripts/Core/SoundSystem.lua")
+Topbar      = require("/Scripts/Shell/Topbar.lua")
+CLI         = require("/Scripts/Shell/CLI.lua")
+TextPad     = require("/Scripts/Apps/TextPad.lua")
+AIChat      = require("/Scripts/Apps/AIChat.lua")
+Calculator  = require("/Scripts/Apps/Calculator.lua")
+Tetris      = require("/Scripts/Games/Tetris.lua")
+Chess       = require("/Scripts/Games/Chess.lua")
+SystemInfo  = require("/Scripts/Apps/SysInfo.lua")
+RetroMixer  = require("/Scripts/Apps/RetroMixer.lua")
 
 -- Hardware
 local video    = gdt.VideoChip0
@@ -53,9 +61,9 @@ local font    = nil
 local sprLogo = nil
 local sprSys  = nil
 
-pcall(function() font    = rom.User.SpriteSheets["fontPrincipal.png"]  end)
-pcall(function() sprLogo = rom.User.SpriteSheets["sprOsLogoSmall.png"] end)
-pcall(function() sprSys  = rom.User.SpriteSheets["sprSystem.png"]      end)
+pcall(function() font    = rom.User.SpriteSheets["Img/Fonts/fontPrincipal.png"]  end)
+pcall(function() sprLogo = rom.User.SpriteSheets["Img/System/sprOsLogoSmall.png"] end)
+pcall(function() sprSys  = rom.User.SpriteSheets["Img/System/sprSystem.png"]      end)
 
 -- Fallback to system StandardFont if user font not found
 -- StandardFont is 8x8 -- adjust CHAR_W/H accordingly
@@ -69,7 +77,7 @@ end
 
 -- Global OS state
 OSConfig  = { username = "user", theme = 0 }
-activeApp = nil   -- nil = CLI, "textpad", "aichat"
+activeApp = nil   -- nil = CLI, otherwise a key of APPS (e.g. "textpad")
 
 -- Lifecycle flags
 local bootTick = 0
@@ -187,6 +195,77 @@ local function drawBoot()
 end
 
 ---------------------------------------------------------------------------
+-- App registry
+-- One entry per app: the CLI launch name maps to the activeApp key, the
+-- module (a global loaded above) and how to call its Init. Every app has
+-- HandleKey/Update/Draw; HandleMouse and HandleWifiEvent are optional.
+
+local function currentTheme()
+    return BD.THEMES[OSConfig.theme] or BD.THEMES[0]
+end
+
+local APPS = {
+    TextPad    = { key = "textpad",    title = "TextPad",
+                   init = function(m, t, data, close) m:Init(video, font, t, data, CLI:GetCWD(), close) end },
+    AIChat     = { key = "aichat",     title = "AIChat",
+                   init = function(m, t, data, close) m:Init(video, font, t, wifi, close) end },
+    Calculator = { key = "calculator", title = "Calculator" },
+    Tetris     = { key = "tetris",     title = "Tetris" },
+    Chess      = { key = "chess",      title = "Chess" },
+    SysInfo    = { key = "sysinfo",    title = "SystemInfo" },
+    RetroMixer = { key = "retromixer", title = "RetroMixer",
+                   init = function(m, t, data, close) m:Init(video, font, t, close, data) end },
+}
+
+-- Modules are resolved lazily so the table works even if a global is
+-- reassigned after load.
+local APP_MODULES = {
+    textpad = function() return TextPad end,
+    aichat = function() return AIChat end,
+    calculator = function() return Calculator end,
+    tetris = function() return Tetris end,
+    chess = function() return Chess end,
+    sysinfo = function() return SystemInfo end,
+    retromixer = function() return RetroMixer end,
+}
+
+local function activeModule()
+    if not activeApp then return nil end
+    local get = APP_MODULES[activeApp]
+    return get and get() or nil
+end
+
+local function launchApp(name, data)
+    local entry = APPS[name]
+    if not entry then return false end
+    local mod = APP_MODULES[entry.key]()
+    if not mod then
+        CLI:_out("Error: app " .. name .. " is not loaded", currentTheme().error)
+        return true
+    end
+
+    local function onClose()
+        activeApp = nil
+        CLI:_out(entry.title .. " closed.", currentTheme().dim)
+    end
+
+    activeApp = entry.key
+    local ok, err = pcall(function()
+        if entry.init then
+            entry.init(mod, currentTheme(), data, onClose)
+        else
+            mod:Init(video, font, currentTheme(), onClose)
+        end
+    end)
+    if not ok then
+        activeApp = nil
+        log("App init failed (" .. name .. "): " .. tostring(err))
+        CLI:_out("Error starting " .. name .. ": " .. tostring(err), currentTheme().error)
+    end
+    return true
+end
+
+---------------------------------------------------------------------------
 -- OS init -- safe to call Color() here
 
 local function initOS()
@@ -202,164 +281,29 @@ local function initOS()
         if cfg then OSConfig = cfg end
     end
 
-    local theme = BD.THEMES[OSConfig.theme] or BD.THEMES[0]
+    local theme = currentTheme()
 
     Topbar:Init(video, font, sprLogo, sprSys, reality)
     Topbar:SetTheme(theme)
 
     CLI:Init(video, font, theme, keyboard, function(app, data)
-        if app == "TextPad" then
-            activeApp = "textpad"
-            local t = BD.THEMES[OSConfig.theme] or BD.THEMES[0]
-            TextPad:Init(video, font, t, data, CLI:GetCWD(), function()
-                activeApp = nil
-                CLI:_out("TextPad closed.",
-                    (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).dim)
-            end)
-        elseif app == "AIChat" then
-            activeApp = "aichat"
-            local t = BD.THEMES[OSConfig.theme] or BD.THEMES[0]
-            AIChat:Init(video, font, t, wifi, function()
-                activeApp = nil
-                CLI:_out("AIChat closed.", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).dim)
-            end)
-        elseif app == "Tetris" then
-            activeApp = "tetris"
-            local t = BD.THEMES[OSConfig.theme] or BD.THEMES[0]
-            Tetris:Init(video, font, t, function()
-                activeApp = nil
-                CLI:_out("Tetris closed.", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).dim)
-            end)
-        elseif app == "Chess" then
-            activeApp = "chess"
-            local t = BD.THEMES[OSConfig.theme] or BD.THEMES[0]
-            Chess:Init(video, font, t, function()
-                activeApp = nil
-                CLI:_out("Chess closed.", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).dim)
-            end)
-        elseif app == "SysInfo" then
-            activeApp = "sysinfo"
-            local t = BD.THEMES[OSConfig.theme] or BD.THEMES[0]
-            SystemInfo:Init(video, font, t, function()
-                activeApp = nil
-                CLI:_out("SystemInfo closed.", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).dim)
-            end)
-        elseif app == "RetroMixer" then
-            CLI:_out("STEP1: About to start RetroMixer...", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).success)
-            
-            local success, err = pcall(function()
-                CLI:_out("STEP2: Setting activeApp...", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).success)
-                activeApp = "retromixer"
-                CLI:_out("STEP3: activeApp is now: " .. tostring(activeApp), (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).success)
-                
-                CLI:_out("STEP4: Calling RetroMixer:Init...", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).success)
-                local t = BD.THEMES[OSConfig.theme] or BD.THEMES[0]
-                RetroMixer:Init(video, font, t, function()
-                    CLI:_out("STEP6: RetroMixer onClose called", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).dim)
-                    activeApp = nil
-                    CLI:_out("RetroMixer closed.", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).dim)
-                end, data)
-                CLI:_out("STEP5: RetroMixer:Init completed", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).success)
-            end)
-            
-            if not success then
-                CLI:_out("ERROR: " .. tostring(err), (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).error)
-                CLI:_out("FAILED: activeApp is: " .. tostring(activeApp), (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).error)
-                activeApp = nil
-            else
-                CLI:_out("STEP7: RetroMixer initialized successfully!", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).success)
-                CLI:_out("FINAL: activeApp is: " .. tostring(activeApp), (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).success)
-            end
-        elseif app == "__theme__" then
+        if app == "__theme__" then
             local nt = BD.THEMES[data] or BD.THEMES[0]
             Topbar:SetTheme(nt)
             CLI:SetTheme(nt)
-        elseif app == "SoundTest" then
-            local soundFile = VFS:Open("soundtest.wav", "rb")
-            if soundFile then
-                local soundData = soundFile:Read()
-                soundFile:Close()
-                audioChip:PlaySound(soundData, 0)
-            else
-                CLI:_out("Error: soundtest.wav not found", (BD.THEMES[OSConfig.theme] or BD.THEMES[0]).error)
-            end
+            return
         end
-    end)  
+        launchApp(app, data)
+    end)
 
     osReady = true
-end  
-
----------------------------------------------------------------------------
--- Direct F2 Sound Test Function
-local function testDirectF2Sound()
-    CLI:_out("F2: Testing ROM sounds first...", Color(0, 255, 255))
-    
-    -- Try boot.wav from ROM first
-    local bootSample = nil
-    pcall(function()
-        bootSample = rom.User.AudioSamples["boot.wav"]
-    end)
-    
-    if bootSample then
-        CLI:_out("F2: Found boot.wav in ROM!", Color(0, 255, 0))
-        
-        if audioChip then
-            local playSuccess = audioChip:Play(bootSample, 0)  -- Channel 0
-            audioChip:SetChannelVolume(80, 0)
-            
-            CLI:_out("F2: Boot sound play success=" .. tostring(playSuccess) .. " on channel 0", Color(255, 0, 255))
-            
-            if playSuccess then
-                CLI:_out("F2: *** BOOT SOUND PLAYING! ***", Color(255, 255, 255))
-                return
-            end
-        else
-            CLI:_out("F2: ERROR - No AudioChip available!", Color(255, 0, 0))
-        end
-    else
-        CLI:_out("F2: ERROR - boot.wav not found in ROM!", Color(255, 0, 0))
-    end
-    
-    -- Try simple artificial sound (small sample)
-    CLI:_out("F2: Trying simple artificial sound...", Color(255, 255, 0))
-    
-    local samples = {}
-    for i = 1, 100 do  -- Only 100 samples to avoid unpack error
-        samples[i] = 128 + math.floor(math.sin(i * 0.1) * 50)  -- Simple wave
-    end
-    
-    CLI:_out("F2: Generated 100 samples (first=" .. samples[1] .. ", last=" .. samples[100] .. ")", Color(0, 255, 0))
-    
-    -- Create AudioSample
-    local success, audioSample = pcall(function()
-        return AudioSample(samples, 44100)
-    end)
-    
-    if success and audioSample then
-        CLI:_out("F2: AudioSample created successfully!", Color(0, 255, 0))
-        
-        if audioChip then
-            local playSuccess = audioChip:Play(audioSample, 1)  -- Channel 1
-            audioChip:SetChannelVolume(80, 1)
-            
-            CLI:_out("F2: Play success=" .. tostring(playSuccess) .. " on channel 1", Color(255, 0, 255))
-            
-            if playSuccess then
-                CLI:_out("F2: *** ARTIFICIAL SOUND PLAYING! ***", Color(255, 255, 255))
-                return
-            end
-        end
-    else
-        CLI:_out("F2: ERROR - Failed to create AudioSample: " .. tostring(audioSample), Color(255, 0, 0))
-    end
-    
-    CLI:_out("F2: *** NO SOUND METHOD WORKED! ***", Color(255, 0, 0))
 end
 
 ---------------------------------------------------------------------------
 -- EventChannel1 -- KeyboardChip connected to CPU0 EventChannel 1
 
--- Track modifier keys state internally
+-- Track modifier keys state internally (the keyboard event only carries
+-- the key name, so Shift/Ctrl are followed via ButtonDown/ButtonUp)
 local _shiftHeld = false
 local _ctrlHeld  = false
 
@@ -369,15 +313,6 @@ function eventChannel1(sender, event)
 
     local name = event.InputName:gsub("^KeyboardChip%.", "")
 
-    -- Debug: Show ALL key events when RetroMixer is active
-    if activeApp == "retromixer" and event.ButtonDown then
-        -- Forzar salida a CLI para ver si llega algo
-        pcall(function()
-            CLI:_out("EVENT: " .. event.InputName .. " -> " .. name, Color(255, 255, 255))
-        end)
-    end
-
-    -- Track shift and ctrl via ButtonDown/ButtonUp
     if name == "LeftShift" or name == "RightShift" then
         _shiftHeld = event.ButtonDown
         return
@@ -387,37 +322,16 @@ function eventChannel1(sender, event)
         return
     end
 
-    -- Process both key presses and releases
+    local mod = activeModule()
     if event.ButtonDown then
-        -- DIRECT SOUND TEST: F2 (LedButton2) - Global test before mixer
-        if name == "F2" then
-            CLI:_out("F2 PRESSED - DIRECT SOUND TEST!", Color(255, 255, 0))
-            testDirectF2Sound()
-            return
-        end
-        
-        if activeApp == "textpad" then
-            TextPad:HandleKey(name, _shiftHeld, _ctrlHeld)
-        elseif activeApp == "aichat" then
-            AIChat:HandleKey(name, _shiftHeld, _ctrlHeld)
-        elseif activeApp == "tetris" then
-            Tetris:HandleKey(name, event.Shift, event.Ctrl)
-        elseif activeApp == "chess" then
-            Chess:HandleKey(name, event.Shift, event.Ctrl)
-        elseif activeApp == "sysinfo" then
-            SystemInfo:HandleKey(name, _shiftHeld, _ctrlHeld)
-        elseif activeApp == "retromixer" then
-            -- Debug: Show key being sent to RetroMixer
-            CLI:_out("SEND: " .. name .. " to RetroMixer", Color(0, 255, 255))
-            RetroMixer:HandleKey(name, _shiftHeld, _ctrlHeld)
+        if mod then
+            mod:HandleKey(name, _shiftHeld, _ctrlHeld)
         else
             CLI:HandleKey(name, _shiftHeld, _ctrlHeld)
         end
-    else
+    elseif not mod then
         -- Key release - only for CLI smooth scroll
-        if activeApp == nil then
-            CLI:HandleKeyRelease(name, _shiftHeld, _ctrlHeld)
-        end
+        CLI:HandleKeyRelease(name, _shiftHeld, _ctrlHeld)
     end
 end
 
@@ -427,7 +341,9 @@ end
 function eventChannel2(sender, event)
     if not osReady then return end
     if event.Type ~= "WifiWebResponseEvent" then return end
-    if activeApp == "aichat" then
+    -- AIChat handles its own responses even if it was closed mid-request,
+    -- so a late answer is still stored in the session.
+    if AIChat and AIChat.HandleWifiEvent then
         AIChat:HandleWifiEvent(event)
     end
 end
@@ -438,13 +354,9 @@ end
 function eventChannel3(sender, event)
     if not osReady then return end
     if event.Type ~= "MouseEvent" then return end
-    
-    if activeApp == "chess" then
-        Chess:HandleMouse(event.Button, event.X, event.Y, event.ButtonDown)
-    elseif activeApp == "sysinfo" then
-        SystemInfo:HandleMouse(event.Button, event.X, event.Y, event.ButtonDown)
-    elseif activeApp == "retromixer" then
-        RetroMixer:HandleMouse(event.Button, event.X, event.Y, event.ButtonDown)
+    local mod = activeModule()
+    if mod and mod.HandleMouse then
+        mod:HandleMouse(event.Button, event.X, event.Y, event.ButtonDown)
     end
 end
 
@@ -464,21 +376,8 @@ function update()
 
     -- Logic
     SoundSystem:Update()
-    if activeApp == "textpad" then
-        TextPad:Update()
-    elseif activeApp == "aichat" then
-        AIChat:Update()
-    elseif activeApp == "tetris" then
-        Tetris:Update()
-    elseif activeApp == "chess" then
-        Chess:Update()
-    elseif activeApp == "sysinfo" then
-        SystemInfo:Update()
-    elseif activeApp == "retromixer" then
-        RetroMixer:Update()
-    else
-        CLI:Update()
-    end
+    local mod = activeModule()
+    if mod then mod:Update() else CLI:Update() end
 
     -- Render
     video:RenderOnScreen()
@@ -488,19 +387,7 @@ function update()
     local cwdName = (cwdNode and cwdNode.parent) and cwdNode.name or ""
     Topbar:Draw(cwdName)
 
-    if activeApp == "textpad" then
-        TextPad:Draw()
-    elseif activeApp == "aichat" then
-        AIChat:Draw()
-    elseif activeApp == "tetris" then
-        Tetris:Draw()
-    elseif activeApp == "chess" then
-        Chess:Draw()
-    elseif activeApp == "sysinfo" then
-        SystemInfo:Draw()
-    elseif activeApp == "retromixer" then
-        RetroMixer:Draw()
-    else
-        CLI:Draw()
-    end
+    -- The app may have closed itself during Update
+    mod = activeModule()
+    if mod then mod:Draw() else CLI:Draw() end
 end

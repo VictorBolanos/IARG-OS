@@ -59,6 +59,34 @@ function VFS:Rename(node, newName)
     if node then node.name=newName end
 end
 
+-- Moves node into newParent (optionally renaming it). Fails if the target is
+-- not a folder, already has a child with that name, or is the node itself or
+-- one of its descendants.
+function VFS:Move(node, newParent, newName)
+    if not node or not node.parent then return false, "cannot move root" end
+    if not newParent or newParent.type~=BD.NT_FOLDER then return false, "destination is not a folder" end
+    local p = newParent
+    while p do
+        if p == node then return false, "cannot move a folder into itself" end
+        p = p.parent
+    end
+    newName = newName or node.name
+    local existing = self:FindChild(newParent, newName)
+    if existing and existing ~= node then return false, "destination already exists" end
+    for i,c in ipairs(node.parent.children) do
+        if c == node then table.remove(node.parent.children,i); break end
+    end
+    node.parent = newParent
+    node.name = newName
+    table.insert(newParent.children,node)
+    return true
+end
+
+-- True for internal nodes (name starting with "__"), hidden from ls
+function VFS:IsHidden(node)
+    return node ~= nil and node.name:sub(1,2) == "__"
+end
+
 function VFS:GetPath(node)
     if not node then return "" end
     if not node.parent then return node.name end

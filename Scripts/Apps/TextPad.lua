@@ -150,7 +150,7 @@ function TextPad:_validateSaveAsInput()
     end
     
     -- Check for invalid characters
-    local invalidChars = "<>:\/|?*\""
+    local invalidChars = "<>:\\/|?*\""
     for i = 1, #invalidChars do
         if saveAsInput:find(invalidChars:sub(i,i), 1, true) then
             return false, "Invalid characters: " .. invalidChars
