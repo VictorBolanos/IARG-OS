@@ -1,94 +1,58 @@
 ---------------------------------------------------------------------------
--- AIChat.lua -- AI Chat for IARG-OS
--- Provider: Groq (free) -- sign up at console.groq.com
--- Create ai.cfg in root (one key=value per line):
---   apikey=gsk_xxx
---   model=llama-3.3-70b-versatile          (optional)
---   url=https://.../v1/chat/completions    (optional, any OpenAI-compatible API)
---   system=You are ...                     (optional system prompt)
--- run ai  |  Enter=send  ESC=exit  Ctrl+L=clear  Ctrl+Up/Down=scroll
+-- AIChat.lua -- AI chat (run ai)
+--   Enter send   Esc exit   Ctrl+L new chat   Ctrl+C stop waiting
+--   Ctrl+S save the chat to a file            Up repeat the last message
+--   Ctrl+Up/Down, PageUp/PageDown scroll
+-- The settings are in ~/ai.cfg, see AIClient.lua.
 --
 -- History is kept in UTF-8 (what the API speaks). Text typed on the gadget
 -- uses the font glyph bytes 127-130 for ñ Ñ ¿ ¡ and is converted with
--- Utils:ToUTF8 before storing; text is converted back with
--- Utils:FixEncoding only for display.
+-- Utils:ToUTF8 before storing; it is converted back only for display.
 ---------------------------------------------------------------------------
 
--- BD, VFS are globals loaded by IARG-OS.lua
+-- BD, VFS, Utils, SaveSystem, AIClient, Net are globals loaded by IARG-OS.lua
 
-AIChat = {}
+AIChat = { KeyRepeat = "all" }
 
-local _video, _font, _theme, _wifi, _onClose
-local _apikey  = ""
-local _model   = "llama-3.3-70b-versatile"
-local _url     = "https://api.groq.com/openai/v1/chat/completions"
-local _history = {}
-local _lines   = {}
-local _input, _cursor, _blink = "", 0, 0
-local _scroll  = 0
-local _pending, _waiting, _dotT, _dots = nil, false, 0, 0
-local _sw, _sh, _chatY, _chatH, _promptY, _sepY, _charsW
 local SESSION_KEY = "__aichat_session__"
 local MAX_HISTORY = 20      -- messages kept in the session and sent to the API
+local MAX_INPUT   = 1000
+local INPUT_ROWS  = 3
 local DEFAULT_SYSTEM = "You are IARG, the assistant built into IARG-OS, a small retro computer "
-    .. "with a 82-column text screen. Answer briefly (under 120 words) in plain text, "
+    .. "with an 82-column text screen. Answer briefly (under 120 words) in plain text, "
     .. "without markdown, tables or emoji. Reply in the user's language."
-local _system = DEFAULT_SYSTEM
+
+local _video, _font, _theme, _onClose
+local _history = {}         -- { role, content }
+local _lines   = {}         -- { text, kind } ready to draw
+local _field   = { text = "", cursor = 0 }
+local _blink   = 0
+local _scroll  = 0
+local _request = nil        -- handle while waiting for the answer
+local _waiting = false
+local _session = 0          -- answers of an older chat are ignored
 
 ---------------------------------------------------------------------------
-local function tp(x, y, txt, col)
-    if not _font or not _video then return end
-    for i = 1, #txt do
-        local ch = txt:sub(i,i)
-        local spriteCol, spriteRow = Utils:GetSpriteCoords(ch)
-        _video:DrawSprite(vec2(x+(i-1)*BD.CHAR_W,y),_font,
-            spriteCol,spriteRow,col,color.clear)
-    end
-end
+-- Screen lines
 
-local function wrap(txt, maxW)
-    return Utils:WrapText(txt, maxW)
-end
-
-local function pushLines(prefix, text, colorKey)
-    local maxW = _charsW - #prefix
-    if maxW < 10 then maxW = 10 end
-    local wrapped = wrap(text, maxW)
-    for i, ln in ipairs(wrapped) do
-        local display = (i==1) and (prefix..ln) or (string.rep(" ",#prefix)..ln)
-        table.insert(_lines, {text=display, col=colorKey})
-    end
-    table.insert(_lines, {text="", col="sys"})
-    _scroll = 0
-end
-
-local function pushSys(text)
-    for _, ln in ipairs(wrap(text, _charsW)) do
-        table.insert(_lines, {text=ln, col="sys"})
+local function push(prefix, text, kind)
+    for i, ln in ipairs(Utils:WrapText(text, BD.CLI_CHARS - #prefix)) do
+        table.insert(_lines, { (i == 1 and prefix or string.rep(" ", #prefix)) .. ln, kind })
     end
     _scroll = 0
 end
 
-local function pushErr(text)
-    for _, ln in ipairs(wrap(text, _charsW)) do
-        table.insert(_lines, {text=ln, col="err"})
+local function pushMessage(msg)
+    if msg.role == "user" then
+        push("You: ", Utils:FixEncoding(msg.content), "prompt")
+    else
+        push("AI:  ", AIClient:ToScreen(msg.content), "text")
     end
-    table.insert(_lines, {text="", col="sys"})
-    _scroll = 0
+    push("", "", "dim")
 end
 
 ---------------------------------------------------------------------------
-local function fixEncoding(s)
-    return Utils:FixEncoding(s)
-end
-
-local function stripMarkdown(s)
-    s = s:gsub("%*%*(.-)%*%*","%1"):gsub("__(.-)__","%1")
-    s = s:gsub("%*(.-)%*","%1"):gsub("`(.-)`%s*","%1")
-    s = s:gsub("^#+%s*",""):gsub("\n#+%s*","\n")
-    s = s:gsub("\n[%-%*]%s+","\n"):gsub("^[%-%*]%s+","")
-    return s
-end
+-- Session, saved in a hidden file: one "role|content" per line
 
 local function trimHistory()
     while #_history > MAX_HISTORY do table.remove(_history, 1) end
@@ -96,321 +60,193 @@ local function trimHistory()
     while #_history > 0 and _history[1].role ~= "user" do table.remove(_history, 1) end
 end
 
--- Stores the session in its VFS node. persist=true also writes the flash.
-local function saveSession(persist)
+local function saveSession()
     trimHistory()
     local parts = {}
     for _, msg in ipairs(_history) do
-        local safe = msg.content:gsub("|","||"):gsub("\n","\\n")
-        table.insert(parts, msg.role.."|"..safe)
+        table.insert(parts, msg.role .. "|" .. msg.content:gsub("\\", "\\\\"):gsub("\n", "\\n"))
     end
     local root = VFS:GetRoot()
-    local node = VFS:FindChild(root, SESSION_KEY)
-    if not node then
-        node = VFS:CreateFile(root, SESSION_KEY, BD.NT_TXT, "")
+    local node = VFS:FindChild(root, SESSION_KEY) or VFS:CreateFile(root, SESSION_KEY, BD.NT_TXT, "")
+    if node then node.data = table.concat(parts, "\n") end
+    if not SaveSystem:Save(OSConfig) then
+        push("", "Chat not saved: " .. tostring(SaveSystem:LastError()), "error")
     end
-    if node then node.data = table.concat(parts,"\n") end
-    if persist and SaveSystem and OSConfig then SaveSystem:Save(OSConfig) end
 end
 
 local function loadSession()
-    local root = VFS:GetRoot()
-    local node = VFS:FindChild(root, SESSION_KEY)
-    if not node or not node.data or #node.data==0 then return false end
     _history = {}
-    for line in (node.data.."\n"):gmatch("([^\n]*)\n") do
-        local role, content = line:match("^([^|]+)|(.*)$")
-        if role and content then
-            content = content:gsub("\\n","\n"):gsub("||","|")
-            table.insert(_history, {role=role, content=content})
+    local node = VFS:FindChild(VFS:GetRoot(), SESSION_KEY)
+    for line in ((node and node.data or "") .. "\n"):gmatch("([^\n]*)\n") do
+        local role, content = line:match("^(%a+)|(.*)$")
+        if role then
+            content = content:gsub("\\(.)", function(c) return c == "n" and "\n" or c end)
+            table.insert(_history, { role = role, content = content })
         end
-    end
-    -- Old sessions stored ñ/¿/¡ as font glyph bytes; normalise to UTF-8
-    for _, msg in ipairs(_history) do
-        if msg.role == "user" then msg.content = Utils:ToUTF8(msg.content) end
     end
     trimHistory()
-    return #_history > 0
-end
-
-local function loadConfig()
-    local root = VFS:GetRoot()
-    local node = VFS:FindChild(root, "ai.cfg")
-    if not node or not node.data or #node.data==0 then return false end
-    for line in (node.data.."\n"):gmatch("([^\n]*)\n") do
-        local k, v = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
-        if k=="apikey" and v and #v>0 then _apikey=v end
-        if k=="model"  and v and #v>0 then _model=v  end
-        if k=="url"    and v and #v>0 then _url=v    end
-        if k=="system" and v and #v>0 then _system=v:gsub("\\n","\n") end
-    end
-    return true
-end
-
-local function jsonStr(s)
-    s=s:gsub('\\','\\\\'):gsub('"','\\"')
-    s=s:gsub('\n','\\n'):gsub('\r','\\r'):gsub('\t','\\t')
-    return '"'..s..'"'
-end
-
-local function buildBody()
-    local parts = {}
-    if _system and #_system > 0 then
-        table.insert(parts,'{"role":"system","content":'..jsonStr(_system)..'}')
-    end
-    for _, msg in ipairs(_history) do
-        table.insert(parts,'{"role":'..jsonStr(msg.role)..',"content":'..jsonStr(msg.content)..'}')
-    end
-    return '{"model":'..jsonStr(_model)..',"messages":['..table.concat(parts,",")..'],"max_tokens":1024}'
-end
-
--- Encode a Unicode code point as UTF-8
-local function utf8char(cp)
-    if cp < 0x80 then return string.char(cp) end
-    if cp < 0x800 then
-        return string.char(0xC0 + math.floor(cp / 0x40), 0x80 + cp % 0x40)
-    end
-    if cp < 0x10000 then
-        return string.char(0xE0 + math.floor(cp / 0x1000),
-            0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
-    end
-    return string.char(0xF0 + math.floor(cp / 0x40000),
-        0x80 + math.floor(cp / 0x1000) % 0x40,
-        0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
-end
-
-local ESCAPES = { n="\n", t="\t", r="\r", b="", f="", ['"']='"', ["\\"]="\\", ["/"]="/" }
-
--- Reads the JSON string literal whose opening quote is at index q.
--- Returns the decoded UTF-8 text, or nil if the string is not closed.
-local function readJsonString(txt, q)
-    local out = {}
-    local i = q + 1
-    local n = #txt
-    while i <= n do
-        local c = txt:sub(i, i)
-        if c == '"' then
-            return table.concat(out)
-        elseif c == "\\" then
-            local e = txt:sub(i + 1, i + 1)
-            if e == "u" then
-                local cp = tonumber(txt:sub(i + 2, i + 5), 16)
-                i = i + 6
-                if cp and cp >= 0xD800 and cp <= 0xDBFF and txt:sub(i, i + 1) == "\\u" then
-                    local lo = tonumber(txt:sub(i + 2, i + 5), 16)
-                    if lo and lo >= 0xDC00 and lo <= 0xDFFF then
-                        cp = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00)
-                        i = i + 6
-                    end
-                end
-                if cp then table.insert(out, utf8char(cp)) end
-            else
-                table.insert(out, ESCAPES[e] or e)
-                i = i + 2
-            end
-        else
-            -- Copy a run of plain characters in one go
-            local j = txt:find('["\\]', i)
-            if not j then return nil end
-            table.insert(out, txt:sub(i, j - 1))
-            i = j
-        end
-    end
-    return nil
-end
-
--- Finds "key": "<string>" after position from and returns the decoded string
-local function jsonField(txt, key, from)
-    local _, e = txt:find('"' .. key .. '"%s*:%s*"', from or 1)
-    if not e then return nil end
-    return readJsonString(txt, e)
-end
-
-local function parseBody(txt)
-    if not txt or #txt==0 then return nil,"empty response" end
-    -- OpenAI format: {"choices":[{"message":{"role":"assistant","content":"..."}}]}
-    local choices = txt:find('"choices"', 1, true)
-    local content = jsonField(txt, "content", choices or 1)
-    if content then return content, nil end
-    -- Error format: {"error":{"message":"..."}}
-    local errPos = txt:find('"error"', 1, true)
-    local err = errPos and jsonField(txt, "message", errPos)
-    return nil, err or "could not parse response"
-end
-
--- Error message from a non-200 response body, if the API sent one
-local function apiError(txt)
-    if not txt then return nil end
-    local errPos = txt:find('"error"', 1, true)
-    if not errPos then return nil end
-    return jsonField(txt, "message", errPos)
-end
-
-local function sendMessage(userText)
-    if _waiting then return end
-    if #_apikey==0 then pushErr("No API key. Create 'ai.cfg' in root."); return end
-    if not _wifi   then pushErr("Wifi module not found."); return end
-    if _wifi.AccessDenied then pushErr("Network permission denied."); return end
-    table.insert(_history, {role="user", content=Utils:ToUTF8(userText)})
-    pushLines("You: ", userText, "user")
-    saveSession(false)
-    _waiting=true; _dots=0; _dotT=0
-    local headers = {Authorization="Bearer ".._apikey}
-    _pending = _wifi:WebCustomRequest(_url,"POST",headers,"application/json",buildBody())
 end
 
 ---------------------------------------------------------------------------
-function AIChat:HandleWifiEvent(event)
+-- Conversation
+
+local function send(text)
+    local msg = { role = "user", content = Utils:ToUTF8(text) }
+    table.insert(_history, msg)
+    trimHistory()
+    pushMessage(msg)
+    _waiting = true
+    local session = _session
+    _request = AIClient:Chat(AIClient:Config().system or DEFAULT_SYSTEM, _history, function(answer, err)
+        if session ~= _session then return end
+        _waiting, _request = false, nil
+        if err then
+            -- Take the question back so it can be sent again with Enter
+            table.remove(_history)
+            push("", err, "error")
+            push("", "", "dim")
+            if _field.text == "" then _field = { text = text, cursor = #text } end
+            return
+        end
+        local reply = { role = "assistant", content = answer }
+        table.insert(_history, reply)
+        pushMessage(reply)
+        saveSession()
+    end)
+end
+
+local function stopWaiting()
     if not _waiting then return end
-    if event.RequestHandle ~= _pending then return end
-    _waiting=false; _pending=nil
-    if event.IsError then pushErr("Network error: "..(event.ErrorMessage or "unknown")); return end
-    if event.ResponseCode==401 then pushErr("HTTP 401: Invalid API key."); return end
-    if event.ResponseCode==429 then pushErr("HTTP 429: Rate limit. Retry later."); return end
-    if event.ResponseCode~=200 then
-        local msg = apiError(event.Text)
-        pushErr("HTTP "..tostring(event.ResponseCode)..(msg and (": "..fixEncoding(msg)) or ""))
-        return
+    Net:Cancel(_request)
+    _waiting, _request = false, nil
+    _session = _session + 1
+    table.remove(_history)
+end
+
+local function export()
+    if #_history == 0 then push("", "Nothing to save yet.", "dim"); return end
+    local root, n = VFS:GetRoot(), 1
+    while VFS:FindChild(root, "chat" .. n .. ".txt") do n = n + 1 end
+    local parts = {}
+    for _, msg in ipairs(_history) do
+        local text = msg.role == "user" and Utils:FixEncoding(msg.content) or AIClient:ToScreen(msg.content)
+        table.insert(parts, (msg.role == "user" and "You: " or "AI: ") .. text)
     end
-    local text, err = parseBody(event.Text)
-    if err then
-        pushErr("Parse error: "..fixEncoding(err))
-    else
-        table.insert(_history, {role="assistant", content=text})
-        pushLines("AI:  ", fixEncoding(stripMarkdown(text)), "ai")
-        saveSession(true)
-    end
+    local text = table.concat(parts, "\n\n"):sub(1, BD.TP_MAX_CHARS)
+    local node, err = VFS:Write("chat" .. n .. ".txt", root, text)
+    if node and not SaveSystem:Save(OSConfig) then node, err = nil, SaveSystem:LastError() end
+    push("", node and "Saved to " .. VFS:DisplayPath(node) or "Not saved: " .. tostring(err), node and "success" or "error")
 end
 
 ---------------------------------------------------------------------------
-function AIChat:_toChar(name, shift)
-    return Utils:InputToChar(name, shift)
+-- Layout: the input grows up to INPUT_ROWS rows
+
+local function inputRows()
+    return math.min(INPUT_ROWS, math.floor(#_field.text / (BD.CLI_CHARS - 2)) + 1)
+end
+
+local function visibleLines()
+    return math.floor((BD.SH - 5 - inputRows() * BD.CHAR_H - BD.CONTENT_Y - 2) / BD.CHAR_H)
+end
+
+local function scrollBy(n)
+    _scroll = math.max(0, math.min(_scroll + n, #_lines - visibleLines()))
 end
 
 ---------------------------------------------------------------------------
+-- App
+
+function AIChat:Init(video, font, theme, onClose)
+    _video, _font, _theme, _onClose = video, font, theme, onClose
+    _lines, _blink, _waiting, _request = {}, 0, false, nil
+    _session = _session + 1
+    local cfg = AIClient:Config()
+    push("", "Model: " .. cfg.model, "dim")
+    push("", "Ctrl+L new chat   Ctrl+S save to file   PageUp/PageDown scroll   Esc exit", "dim")
+    push("", "", "dim")
+    if not cfg.apikey then
+        push("", "There is no API key yet. To get a free one, go to console.groq.com and then:", "error")
+        push("", "  edit ~/ai.cfg      and write one line:  apikey=gsk_...", "text")
+        push("", "", "dim")
+    end
+    loadSession()
+    for _, msg in ipairs(_history) do pushMessage(msg) end
+end
+
+-- However the app ends, a pending answer is not wanted any more
+function AIChat:OnClose() stopWaiting() end
+
 function AIChat:HandleKey(name, shift, ctrl)
-    if name=="Escape" then if _onClose then _onClose() end; return end
-    if ctrl and name=="L" then
-        _lines={}; _history={}; _scroll=0
-        saveSession(true); pushSys("Chat cleared."); return
-    end
-    local vis = math.floor(_chatH/BD.CHAR_H)
-    if ctrl and name=="UpArrow" then
-        _scroll=math.min(_scroll+1, math.max(0,#_lines-vis)); return
-    end
-    if ctrl and name=="DownArrow" then _scroll=math.max(0,_scroll-1); return end
-    if _waiting then return end
-    if name=="LeftArrow"  then _cursor=math.max(0,_cursor-1); return end
-    if name=="RightArrow" then _cursor=math.min(#_input,_cursor+1); return end
-    if name=="Home"       then _cursor=0; return end
-    if name=="End"        then _cursor=#_input; return end
-    if name=="Backspace" then
-        if _cursor>0 then _input=_input:sub(1,_cursor-1).._input:sub(_cursor+1); _cursor=_cursor-1 end
-        return
-    end
-    if name=="Delete" then
-        if _cursor<#_input then _input=_input:sub(1,_cursor).._input:sub(_cursor+2) end
-        return
-    end
-    if name=="Return" or name=="KeypadEnter" then
-        local msg=_input:match("^%s*(.-)%s*$")
-        if msg and #msg>0 then sendMessage(msg); _input=""; _cursor=0 end
-        return
-    end
-    if #_input < _charsW-4 then
-        local ch = self:_toChar(name,shift)
-        if ch then _input=_input:sub(1,_cursor)..ch.._input:sub(_cursor+1); _cursor=_cursor+1 end
-    end
-end
-
----------------------------------------------------------------------------
-function AIChat:Init(video, font, theme, wifi, onClose)
-    _video=video; _font=font; _theme=theme; _wifi=wifi; _onClose=onClose
-    _sw=video.Width; _sh=video.Height
-    local promptH=BD.CHAR_H+4
-    _promptY=_sh-promptH+1; _sepY=_sh-promptH-2
-    _chatY=BD.CONTENT_Y+2; _chatH=_sepY-_chatY-2
-    _charsW=math.floor((_sw-4)/BD.CHAR_W)
-    _lines={}; _history={}; _input=""; _cursor=0
-    _blink=0; _scroll=0; _waiting=false; _pending=nil
-    _apikey=""; _system=DEFAULT_SYSTEM
-    local ok=loadConfig()
-    pushSys("IARG-OS AI Chat  |  model: ".._model)
-    pushSys("Ctrl+L=clear  Ctrl+Up/Down=scroll  ESC=exit")
-    if not ok or #_apikey==0 then
-        pushErr("No API key! Create 'ai.cfg' in root: apikey=gsk_...")
-        pushSys("Free key at: console.groq.com")
-    else
-        if loadSession() and #_history>0 then
-            for _, msg in ipairs(_history) do
-                local prefix = msg.role=="user" and "You: " or "AI:  "
-                local text   = msg.role=="user" and msg.content or stripMarkdown(msg.content)
-                pushLines(prefix, fixEncoding(text), msg.role=="user" and "user" or "ai")
+    _blink = 0
+    if name == "Escape" then _onClose()
+    elseif ctrl and name == "C" then
+        if _waiting then stopWaiting(); push("", "Stopped.", "dim") else _field = { text = "", cursor = 0 } end
+    elseif ctrl and name == "L" then
+        stopWaiting()
+        _lines, _history = {}, {}
+        push("", "New chat.", "dim")
+        saveSession()
+    elseif ctrl and name == "S" then export()
+    elseif name == "PageUp" then scrollBy(visibleLines() - 1)
+    elseif name == "PageDown" then scrollBy(1 - visibleLines())
+    elseif ctrl and name == "UpArrow" then scrollBy(1)
+    elseif ctrl and name == "DownArrow" then scrollBy(-1)
+    elseif name == "UpArrow" then
+        for i = #_history, 1, -1 do
+            if _history[i].role == "user" then
+                local text = Utils:FixEncoding(_history[i].content)
+                _field = { text = text, cursor = #text }
+                break
             end
-            pushSys("-- Session restored ("..#_history.." messages) --")
-        else
-            pushSys("Ready. Type a message and press Enter.")
         end
+    elseif name == "Return" or name == "KeypadEnter" then
+        local text = _field.text:match("^%s*(.-)%s*$")
+        if text ~= "" and not _waiting then
+            _field = { text = "", cursor = 0 }
+            send(text)
+        end
+    else
+        Utils:EditField(_field, name, shift, ctrl, MAX_INPUT)
     end
-    pushSys(string.rep("-", math.min(_charsW,42)))
 end
 
----------------------------------------------------------------------------
 function AIChat:Update()
-    _blink=_blink+1
-    if _blink>=BD.CURSOR_BLINK*2 then _blink=0 end
-    if _waiting then
-        _dotT=_dotT+1
-        if _dotT>=15 then _dotT=0; _dots=(_dots%4)+1 end
-    end
+    _blink = (_blink + 1) % (BD.CURSOR_BLINK * 2)
 end
 
----------------------------------------------------------------------------
 function AIChat:Draw()
-    if not _video or not _theme then return end
-    local colMap={user=_theme.prompt,ai=_theme.text,sys=_theme.dim,err=_theme.error}
-    _video:FillRect(vec2(0,BD.CONTENT_Y),vec2(_sw-1,_sh-1),_theme.bg)
-    local vis=math.floor(_chatH/BD.CHAR_H)
-    local total=#_lines
-    local maxS=math.max(0,total-vis)
-    if _scroll>maxS then _scroll=maxS end
-    local extraLine=nil
-    if _waiting then
-        extraLine={text="AI:  "..string.rep(".",_dots),col="ai"}
-        total=total+1
+    _video:FillRect(vec2(0, BD.CONTENT_Y), vec2(BD.SW - 1, BD.SH - 1), _theme.bg)
+    local function text(x, y, txt, col) Utils:DrawText(_video, _font, x, y, txt, col) end
+
+    -- Conversation
+    local vis = visibleLines() - (_waiting and 1 or 0)
+    local first = math.max(1, #_lines - vis + 1 - _scroll)
+    local y = BD.CONTENT_Y + 2
+    for i = first, math.min(#_lines, first + vis - 1) do
+        text(2, y, _lines[i][1], _theme[_lines[i][2]])
+        y = y + BD.CHAR_H
     end
-    local startIdx=math.max(1,total-vis+1-_scroll)
-    for i=startIdx, startIdx+vis-1 do
-        if i>=1 then
-            local entry=nil
-            if i<=#_lines then
-                entry=_lines[i]
-            elseif extraLine and i==#_lines+1 then
-                entry=extraLine
-            end
-            if entry==nil then break end
-            local lineY=_chatY+(i-startIdx)*BD.CHAR_H
-            if entry.text~="" then
-                tp(2,lineY,entry.text,colMap[entry.col] or _theme.dim)
-            end
-        end
+    if _waiting then text(2, y, "AI:  thinking" .. string.rep(".", math.floor(_blink / 15) + 1), _theme.dim) end
+
+    -- Input box, scrolled so the cursor row is always visible
+    local width, rows = BD.CLI_CHARS - 2, inputRows()
+    local top = BD.SH - 2 - rows * BD.CHAR_H
+    _video:DrawLine(vec2(0, top - 2), vec2(BD.SW - 1, top - 2), _theme.dim)
+    if _scroll > 0 then
+        local info = _scroll .. " more below"
+        text(BD.SW - (#info + 1) * BD.CHAR_W, top - 2 - BD.CHAR_H, info, _theme.prompt)
     end
-    if _scroll>0 then
-        local ind="^".._scroll
-        tp(_sw-(#ind+1)*BD.CHAR_W,_chatY,ind,_theme.dim)
+    text(2, top, ">", _theme.prompt)
+    local curRow = math.floor(_field.cursor / width)
+    local firstRow = math.max(0, curRow - rows + 1)
+    for r = 0, rows - 1 do
+        local from = (firstRow + r) * width
+        text(10, top + r * BD.CHAR_H, _field.text:sub(from + 1, from + width), _theme.text)
     end
-    _video:DrawLine(vec2(0,_sepY),vec2(_sw-1,_sepY),_theme.dim)
-    if _waiting then
-        tp(2,_promptY,"Waiting"..string.rep(".",_dots),_theme.dim)
-    else
-        local pfx="> "
-        tp(2,_promptY,pfx,_theme.prompt)
-        local ix=2+#pfx*BD.CHAR_W
-        tp(ix,_promptY,_input,_theme.text)
-        if _blink<BD.CURSOR_BLINK then
-            local cx=ix+_cursor*BD.CHAR_W
-            _video:DrawLine(vec2(cx,_promptY),vec2(cx,_promptY+BD.CHAR_H-1),_theme.cursor)
-        end
+    if _blink < BD.CURSOR_BLINK then
+        local cx = 10 + (_field.cursor - curRow * width) * BD.CHAR_W
+        local cy = top + (curRow - firstRow) * BD.CHAR_H
+        _video:DrawLine(vec2(cx, cy), vec2(cx, cy + BD.CHAR_H - 1), _theme.cursor)
     end
 end
 

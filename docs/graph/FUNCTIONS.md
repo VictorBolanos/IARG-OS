@@ -1,0 +1,554 @@
+# FUNCTIONS - funciones de cada archivo (generado por tools/build_graph.py; no editar a mano)
+
+`nombre(args)` :inicio-fin  -> a quien llama  <- quien la llama. Busca aqui con grep.
+
+## IARG-OS.lua
+- `local currentTheme()` :95-97  <- drawBoot, launchApp, openConsole, startSystem
+- `local applyConfig(saved)` :102-110  -> SoundSystem:SetSfx, SoundSystem:SetVolume, Utils:GetLayout, Utils:SetLayout  <- startSystem
+- `local startSystem()` :112-124  -> BD.BuildThemes, Net:Init, SaveSystem:Init, SaveSystem:Load, SoundSystem:Init, Topbar:Init, Topbar:SetTheme, applyConfig, currentTheme  <- drawBoot
+- `local drawBoot()` :143-196  -> SoundSystem:PlaySample, Utils:DrawCentered, currentTheme, startSystem  <- update
+- `local get()` :206-206  <- (top level)
+- `local init(m, t, data, close)` :207-207  -> CLI:GetCWD  <- (top level)
+- `local get#2()` :208-208
+- `local get#3()` :209-209
+- `local get#4()` :210-210
+- `local get#5()` :211-211
+- `local init#2(m, t, data, close)` :212-212
+- `local get#6()` :213-213
+- `local init#3(m, t, data, close)` :214-214
+- `local get#7()` :215-215
+- `local get#8()` :216-216
+- `local get#9()` :217-217
+- `local get#10()` :218-218
+- `local activeModule()` :221-223  <- canRepeat, closeApp, eventChannel3, pressKey, update
+- `local closeApp()` :225-232  -> activeModule  <- guard, onClose
+- `local guard(mod, method, ...)` :236-245  -> CLI:Out, SoundSystem:StopAll, closeApp  <- eventChannel2, eventChannel3, launchApp, pressKey, update
+- `local reboot()` :247-252  -> Shell:Cancel, SoundSystem:StopAll  <- launchApp
+- `local launchApp(name, data)` :254-272  -> currentTheme, guard, onClose, reboot  <- openConsole, update
+- `local onClose()` :260-263  -> CLI:Out, closeApp  <- launchApp
+- `local openConsole()` :274-282  -> CLI:Init, CLI:Out, SaveSystem:IsLocked, SaveSystem:LastError, Shell:Run, VFS:GetRoot, VFS:Resolve, currentTheme, launchApp  <- eventChannel1, update
+- `local pressKey(name)` :303-306  -> activeModule, guard  <- eventChannel1, repeatKey
+- `local canRepeat(name)` :308-313  -> activeModule  <- repeatKey
+- `local repeatKey(dt)` :315-321  -> canRepeat, pressKey  <- update
+- `eventChannel1(sender, event)` :323-345  -> Utils:SetAltGr, openConsole, pressKey
+- `eventChannel2(sender, event)` :350-353  -> guard
+- `eventChannel3(sender, event)` :358-365  -> activeModule, guard
+- `update()` :370-397  -> CLI:GetCWD, Shell:IsBusy, Topbar:Draw, VFS:DisplayPath, activeModule, drawBoot, guard, launchApp, openConsole, repeatKey
+
+## Scripts/Apps/AIChat.lua
+- `local push(prefix, text, kind)` :38-43  -> Utils:WrapText, text  <- AIChat:HandleKey, AIChat:Init, export, pushMessage, saveSession, send
+- `local pushMessage(msg)` :45-52  -> AIClient:ToScreen, Utils:FixEncoding, push  <- AIChat:Init, send
+- `local trimHistory()` :57-61  <- loadSession, saveSession, send
+- `local saveSession()` :63-75  -> SaveSystem:LastError, SaveSystem:Save, VFS:CreateFile, VFS:FindChild, VFS:GetRoot, push, trimHistory  <- AIChat:HandleKey, send
+- `local loadSession()` :77-88  -> VFS:FindChild, VFS:GetRoot, trimHistory  <- AIChat:Init
+- `local send(text)` :93-116  -> AIClient:Chat, AIClient:Config, Utils:ToUTF8, push, pushMessage, saveSession, text, trimHistory  <- AIChat:HandleKey
+- `local stopWaiting()` :118-124  -> Net:Cancel  <- AIChat:HandleKey, AIChat:OnClose
+- `local export()` :126-139  -> AIClient:ToScreen, SaveSystem:LastError, SaveSystem:Save, Utils:FixEncoding, VFS:DisplayPath, VFS:FindChild, VFS:GetRoot, VFS:Write, push, text  <- AIChat:HandleKey
+- `local inputRows()` :144-146  <- AIChat:Draw, visibleLines
+- `local visibleLines()` :148-150  -> inputRows  <- AIChat:Draw, AIChat:HandleKey, scrollBy
+- `local scrollBy(n)` :152-154  -> visibleLines  <- AIChat:HandleKey
+- `AIChat:Init(video, font, theme, onClose)` :159-174  -> AIClient:Config, loadSession, push, pushMessage
+- `AIChat:OnClose()` :177-177  -> stopWaiting
+- `AIChat:HandleKey(name, shift, ctrl)` :179-211  -> Utils:EditField, Utils:FixEncoding, export, push, saveSession, scrollBy, send, stopWaiting, text, visibleLines
+- `AIChat:Update()` :213-215
+- `AIChat:Draw()` :217-251  -> inputRows, text, visibleLines
+- `local text(x, y, txt, col)` :219-219  -> Utils:DrawText  <- AIChat:Draw, AIChat:HandleKey, export, push, send
+
+## Scripts/Apps/Calculator.lua
+- `local calculate()` :38-45  -> Expr:Eval, Expr:Format, SoundSystem:Sfx  <- press
+- `local prepare(first)` :48-52  <- Calculator:HandleKey, insert
+- `local insert(text)` :54-59  -> prepare, text  <- press
+- `local press(label)` :61-67  -> Utils:EditField, calculate, insert  <- Calculator:HandleKey, Calculator:HandleMouse
+- `Calculator:Init(video, font, theme, onClose)` :69-73
+- `Calculator:HandleKey(name, shift, ctrl)` :75-90  -> Utils:EditField, Utils:InputToChar, prepare, press, text
+- `Calculator:HandleMouse(button, x, y, down)` :92-100  -> press
+- `Calculator:Update()` :102-108
+- `Calculator:Draw()` :110-159  -> Utils:DrawCentered, Utils:FieldView, text
+- `local text(x, y, txt, col)` :111-111  -> Utils:DrawText  <- Calculator:Draw, Calculator:HandleKey, insert
+
+## Scripts/Apps/RetroMixer.lua
+- `local resetClip()` :60-65  <- (top level), L, openClip
+- `local say(text, kind)` :68-68  -> text  <- L, RetroMixer:HandleKey, RetroMixer:Init, doubleClip, openClip, writeFile
+- `local clipToText()` :78-96  <- writeFile
+- `local setCell(ch, col, note, mode)` :98-101  -> SoundSystem:NoteToMidi  <- readClip, readOldClip
+- `local readOldClip(text)` :105-121  -> setCell  <- openClip
+- `local readClip(text)` :123-140  -> setCell  <- openClip
+- `local stop()` :142-145  -> SoundSystem:StopAll  <- L, RetroMixer:OnClose, Space, openClip
+- `local openClip(node)` :148-159  -> readClip, readOldClip, resetClip, say, stop, text  <- O, RetroMixer:Init
+- `local findClip(name)` :161-164  -> CLI:GetCWD, VFS:Resolve  <- O, RetroMixer:Init
+- `local writeFile(node)` :166-174  -> SaveSystem:LastError, SaveSystem:Save, VFS:DisplayPath, clipToText, say  <- save
+- `local ask(label, text, accept)` :176-178  -> text  <- O, save
+- `local save()` :180-190  -> CLI:GetCWD, VFS:CreateFile, VFS:Exists, VFS:ResolveNew, VFS:TypeFor, ask, writeFile  <- (top level)
+- `local columnTime()` :195-195  <- RetroMixer:Update, playCell
+- `local playCell(ch, cell)` :197-200  -> SoundSystem:PlayNote, columnTime  <- RetroMixer:HandleKey, RetroMixer:HandleMouse, nextInstrument, playColumn
+- `local playColumn()` :202-207  -> playCell  <- RetroMixer:Update, Space
+- `local moveTo(ch, col)` :209-214  <- DownArrow, End, Home, L, LeftArrow#2, RetroMixer:HandleMouse, RightArrow#2, UpArrow ... (9)
+- `local setLength(n)` :216-221  -> moveTo  <- LeftArrow, RightArrow, doubleClip
+- `local doubleClip()` :223-232  -> say, setLength  <- (top level)
+- `local nextInstrument(step)` :234-239  -> playCell  <- RetroMixer:HandleKey
+- `local O()` :243-245  -> ask, findClip, openClip  <- (top level)
+- `local L()` :246-251  -> moveTo, resetClip, say, stop  <- (top level)
+- `local LeftArrow()` :253-253  -> setLength  <- (top level)
+- `local RightArrow()` :254-254  -> setLength  <- (top level)
+- `local UpArrow()` :258-258  -> moveTo  <- (top level)
+- `local DownArrow()` :259-259  -> moveTo  <- (top level)
+- `local LeftArrow#2()` :260-260  -> moveTo
+- `local RightArrow#2()` :261-261  -> moveTo
+- `local Home()` :262-262  -> moveTo  <- (top level)
+- `local End()` :263-263  -> moveTo  <- (top level)
+- `local PageUp()` :264-264  <- (top level)
+- `local PageDown()` :265-265  <- (top level)
+- `local M()` :266-266  <- (top level)
+- `local Delete()` :267-267  <- (top level)
+- `local Space()` :268-272  -> playColumn, stop  <- (top level)
+- `RetroMixer:HandleKey(name, shift, ctrl)` :276-308  -> Utils:EditField, nextInstrument, playCell, say, text
+- `RetroMixer:Init(video, font, theme, onClose, clipName)` :313-321  -> VFS:Exists, findClip, openClip, say
+- `RetroMixer:OnClose()` :323-323  -> stop
+- `RetroMixer:Update()` :325-338  -> columnTime, playColumn
+- `RetroMixer:HandleMouse(button, x, y, down)` :347-360  -> moveTo, playCell
+- `RetroMixer:Draw()` :362-426  -> Utils:DrawText, Utils:FieldView, text
+- `local text(x, y, txt, col)` :363-363  -> Utils:DrawText  <- RetroMixer:Draw, RetroMixer:HandleKey, ask, openClip, say
+
+## Scripts/Apps/Screensaver.lua
+- `local randomChar()` :22-22  <- draw, newDrop
+- `local newDrop()` :24-28  -> randomChar  <- draw, start
+- `local start()` :31-34  -> newDrop
+- `local draw()` :35-52  -> Utils:DrawText, newDrop, randomChar  <- (top level)
+- `local newStar(z)` :60-62  <- draw#2, start#2
+- `local start#2()` :65-68  -> newStar
+- `local draw#2()` :69-83  -> newStar
+- `local newPipe()` :95-97  <- draw#3, start#3
+- `local start#3()` :100-103  -> newPipe
+- `local draw#3()` :104-124  -> newPipe
+- `Screensaver:Init(video, font, theme, onClose, name)` :133-137
+- `Screensaver:HandleKey()` :139-139
+- `Screensaver:HandleMouse(button, x, y, down)` :141-143
+- `Screensaver:Update()` :145-145
+- `Screensaver:Draw()` :148-151
+
+## Scripts/Apps/SysInfo.lua
+- `local read(fn)` :24-28  <- drawGadget, sample
+- `local push(list, value)` :30-33  <- sample
+- `local sample()` :35-45  -> push, read  <- SystemInfo:Init, SystemInfo:Update
+- `SystemInfo:Init(video, font, theme, onClose)` :47-52  -> sample
+- `SystemInfo:HandleKey(name)` :54-57
+- `SystemInfo:HandleMouse(button, x, y, down)` :59-63
+- `SystemInfo:Update()` :65-71  -> sample
+- `local text(x, y, txt, col)` :76-76  -> Utils:DrawText  <- SystemInfo:Draw, drawPerformance, row
+- `local bar(x, y, w, h, part, col)` :78-83  <- drawPerformance, row
+- `local graph(x, y, w, h, values, max, col)` :85-93  <- drawPerformance
+- `local percent(v)` :95-95  <- drawPerformance
+- `local loadColor(v)` :97-99  <- drawPerformance, row
+- `local drawPerformance()` :101-134  -> bar, graph, loadColor, percent, text  <- SystemInfo:Draw
+- `local drawGadget()` :136-163  -> Net:Problem, SaveSystem:LastError, SaveSystem:Usage, SoundSystem:GetVolume, SoundSystem:IsAvailable, Utils:GetLayout, VFS:CountNodes, read, row  <- SystemInfo:Draw
+- `local row(label, value, part)` :138-143  -> bar, loadColor, text  <- drawGadget
+- `SystemInfo:Draw()` :165-176  -> Utils:DrawCentered, drawGadget, drawPerformance, text
+
+## Scripts/Apps/TextPad.lua
+- `local visibleRows()` :44-46  <- PageDown, PageUp, TextPad:Draw, moveTo
+- `local visibleCols()` :48-48  <- TextPad:Draw, moveTo
+- `local serialize()` :50-50  <- beginEdit, save, saveAs
+- `local setText(text)` :52-56  -> text  <- TextPad:Init, undoLast
+- `local moveTo(line, col)` :58-65  -> visibleCols, visibleRows  <- DownArrow, End, End#2, Home, Home#2, LeftArrow, LeftArrow#2, PageDown ... (21)
+- `local say(text, kind)` :67-69  -> text  <- F3, beginEdit, copyLine, promptKey, undoLast, writeFlash
+- `local beginEdit(kind, extra)` :72-85  -> say, serialize  <- backspace, copyLine, delete, insertText, joinNext, newLine, paste
+- `local writeFlash(text)` :90-98  -> SaveSystem:LastError, SaveSystem:Save, say, text  <- rename, save, saveAs
+- `local ask(label, text, accept)` :100-102  -> text  <- find, goToLine, rename, saveAs
+- `local saveAs()` :104-114  -> VFS:CreateFile, VFS:DisplayPath, VFS:ResolveNew, VFS:TypeFor, ask, serialize, writeFlash  <- S, rename, save
+- `local save()` :116-120  -> VFS:Exists, saveAs, serialize, writeFlash  <- S, dialogKey
+- `local rename()` :122-132  -> VFS:Move, VFS:ValidName, ask, saveAs, writeFlash  <- (top level)
+- `local findNext()` :137-149  -> moveTo  <- F3, find
+- `local find()` :151-156  -> ask, findNext, text  <- (top level)
+- `local goToLine()` :158-163  -> ask, moveTo, text  <- (top level)
+- `local insertText(text)` :168-173  -> beginEdit, moveTo, text  <- Tab, TextPad:HandleKey
+- `local newLine()` :175-183  -> beginEdit, moveTo  <- (top level)
+- `local joinNext(n)` :186-189  -> beginEdit  <- backspace, delete
+- `local backspace()` :191-202  -> beginEdit, joinNext, moveTo  <- (top level)
+- `local delete()` :204-212  -> beginEdit, joinNext  <- (top level)
+- `local copyLine(cut)` :215-227  -> beginEdit, moveTo, say  <- C, X
+- `local paste()` :229-235  -> beginEdit, moveTo  <- (top level)
+- `local undoLast()` :237-244  -> moveTo, say, setText  <- (top level)
+- `local S(shift)` :250-250  -> save, saveAs
+- `local C()` :252-252  -> copyLine  <- (top level)
+- `local X()` :253-253  -> copyLine  <- (top level)
+- `local Home()` :254-254  -> moveTo  <- (top level)
+- `local End()` :255-255  -> moveTo  <- (top level)
+- `local LeftArrow()` :256-259  -> moveTo  <- (top level)
+- `local RightArrow()` :260-263  -> moveTo  <- (top level)
+- `local UpArrow()` :267-267  -> moveTo
+- `local DownArrow()` :268-268  -> moveTo  <- (top level)
+- `local PageUp()` :269-269  -> moveTo, visibleRows  <- (top level)
+- `local PageDown()` :270-270  -> moveTo, visibleRows  <- (top level)
+- `local Home#2()` :271-271  -> moveTo
+- `local End#2()` :272-272  -> moveTo
+- `local LeftArrow#2()` :273-276  -> moveTo
+- `local RightArrow#2()` :277-280  -> moveTo
+- `local F3()` :281-284  -> findNext, say  <- (top level)
+- `local Tab()` :289-289  -> insertText  <- (top level)
+- `local promptKey(name, shift, ctrl)` :294-305  -> Utils:EditField, say, text  <- TextPad:HandleKey
+- `local dialogKey(name)` :307-317  -> save  <- TextPad:HandleKey
+- `TextPad:HandleKey(name, shift, ctrl)` :319-338  -> Utils:InputToChar, dialogKey, insertText, promptKey
+- `TextPad:Init(video, font, theme, fileNode, currentDir, onClose)` :343-352  -> Utils:FixEncoding, VFS:GetRoot, moveTo, setText
+- `TextPad:Update()` :354-360
+- `local text(x, y, txt, col)` :365-365  -> Utils:DrawText  <- TextPad:Draw, ask, find, goToLine, insertText, promptKey, say, setText ... (9)
+- `local caret(x, y)` :367-371  <- TextPad:Draw
+- `TextPad:Draw()` :373-421  -> Utils:DrawDialog, Utils:FieldView, caret, text, visibleCols, visibleRows
+
+## Scripts/Core/AIClient.lua
+- `AIClient:Config()` :25-34  -> Utils:ToUTF8, VFS:FindChild, VFS:GetRoot  <- AIChat.lua:send, AIChat:Init, AIClient:Chat, cmd:settings
+- `local errorText(err, status, body)` :36-43  -> Json:Decode, Utils:FixEncoding  <- AIClient:Chat
+- `AIClient:Chat(system, messages, cb)` :47-75  -> AIClient:Config, Json:Decode, Json:Quote, Net:Post, errorText  <- AIChat.lua:send, cmd:ask
+- `AIClient:ToScreen(s)` :78-82  -> Utils:FixEncoding  <- AIChat.lua:export, AIChat.lua:pushMessage, cmd:ask
+
+## Scripts/Core/Expr.lua
+- `local log(x)` :19-19  <- (top level)
+- `local sin(x)` :20-20  <- (top level)
+- `local cos(x)` :21-21  <- (top level)
+- `local tan(x)` :22-22  <- (top level)
+- `local asin(x)` :23-23  <- (top level)
+- `local acos(x)` :24-24  <- (top level)
+- `local atan(x)` :25-25  <- (top level)
+- `local round(x)` :27-27  <- (top level)
+- `local peek()` :32-35  <- Expr:Eval, accept, parseAtom, parsePower, parseProduct
+- `local accept(c)` :37-41  -> peek  <- parseAtom, parsePower, parseProduct, parseSum, parseUnary
+- `local parseAtom()` :45-78  -> accept, parseSum, peek  <- parsePower
+- `local parsePower()` :82-93  -> accept, parseAtom, parseUnary, peek  <- parseProduct, parseUnary
+- `local parseUnary()` :95-99  -> accept, parsePower  <- parsePower, parseProduct
+- `local parseProduct()` :101-117  -> accept, parsePower, parseUnary, peek  <- parseSum
+- `local parseSum()` :119-126  -> accept, parseProduct  <- Expr:Eval, parseAtom
+- `Expr:Eval(text)` :128-140  -> parseSum, peek  <- Calculator.lua:calculate, cmd:calc
+- `Expr:Format(v)` :142-145  <- Calculator.lua:calculate, cmd:calc
+
+## Scripts/Core/Json.lua
+- `Json:Quote(s)` :10-17  <- AIClient:Chat
+- `local utf8char(cp)` :20-32  <- readString
+- `local readString(txt, q)` :37-61  -> utf8char  <- readContainer, readValue
+- `local skip(txt, i)` :67-69  <- Json:Decode, readContainer
+- `local readContainer(txt, i, isObject)` :72-93  -> readString, readValue, skip  <- readValue
+- `local readValue(txt, i)` :95-105  -> readContainer, readString  <- Json:Decode, readContainer
+- `Json:Decode(txt)` :107-112  -> readValue, skip  <- AIClient.lua:errorText, AIClient:Chat, cmd:weather
+
+## Scripts/Core/Net.lua
+- `Net:Init(wifi)` :17-20  <- IARG-OS.lua:startSystem
+- `Net:Problem()` :23-27  <- SysInfo.lua:drawGadget, cmd:fetch, start
+- `local start(cb, send)` :29-39  -> Net:Problem  <- Net:Get, Net:Post
+- `Net:Get(url, cb)` :41-43  -> start  <- cmd:weather, cmd:wget
+- `Net:Post(url, headers, body, cb)` :45-49  -> start  <- AIClient:Chat
+- `Net:Cancel(handle)` :51-55  <- AIChat.lua:stopWaiting, Net:Update
+- `Net:IsBusy()` :57-57  <- Topbar:Draw
+- `Net:HandleEvent(event)` :59-72
+- `Net:Update(dt)` :74-85  -> Net:Cancel
+- `Net:Escape(text)` :88-92  -> Utils:ToUTF8  <- cmd:weather
+
+## Scripts/Core/SaveSystem.lua
+- `SaveSystem:Init(f)` :23-27  <- IARG-OS.lua:startSystem
+- `local plainConfig(config)` :30-39  <- SaveSystem:Save
+- `SaveSystem:Save(config)` :42-62  -> VFS:Serialize, plainConfig  <- AIChat.lua:export, AIChat.lua:saveSession, Ctx:Save, RetroMixer.lua:writeFile, SaveSystem:AddScore, Shell.lua:runPipe, TextPad.lua:writeFlash
+- `SaveSystem:Load()` :66-80  -> VFS:Deserialize, VFS:Init  <- IARG-OS.lua:startSystem
+- `SaveSystem:LastError()` :82-82  <- AIChat.lua:export, AIChat.lua:saveSession, Ctx:Save, IARG-OS.lua:openConsole, RetroMixer.lua:writeFile, Shell.lua:runPipe, SysInfo.lua:drawGadget, TextPad.lua:writeFlash ... (10)
+- `SaveSystem:IsLocked()` :83-83  <- IARG-OS.lua:openConsole
+- `SaveSystem:Usage()` :86-89  <- SysInfo.lua:drawGadget, cmd:df, cmd:fetch
+- `SaveSystem:Wipe()` :92-96  -> VFS:Init  <- cmd:format
+- `SaveSystem:GetScores(game)` :101-105  <- Mines:Draw, SaveSystem:AddScore, Snake:Draw, Tetris:Draw, cmd:scores
+- `SaveSystem:AddScore(game, score, extra)` :109-125  -> SaveSystem:GetScores, SaveSystem:Save  <- Mines.lua:dig, Snake.lua:finish, Snake:OnClose, Tetris.lua:finish, Tetris:OnClose
+
+## Scripts/Core/SoundSystem.lua
+- `SoundSystem:Init(audioChip)` :37-45  -> SoundSystem:SetVolume  <- IARG-OS.lua:startSystem
+- `SoundSystem:IsAvailable()` :47-47  <- SysInfo.lua:drawGadget, cmd:play, cmd:volume
+- `SoundSystem:PlaySample(name)` :52-62  <- IARG-OS.lua:drawBoot, cmd:sound
+- `local playNotes(preset, notes, channel)` :65-81  <- SoundSystem:Melody, SoundSystem:Sfx
+- `SoundSystem:Sfx(name)` :83-89  -> playNotes  <- Calculator.lua:calculate, Chess.lua:choose, Chess.lua:play, Chess.lua:startTurn, Ctx:Err, Mines.lua:dig, Mines.lua:flag, Mines.lua:open ... (16)
+- `SoundSystem:PlayNote(track, name, instrument, volume, octave, seconds)` :93-111  -> SoundSystem:NoteToMidi  <- RetroMixer.lua:playCell
+- `SoundSystem:EffectNames()` :113-118  <- Commands.lua:options#5, cmd:sound
+- `SoundSystem:NoteToMidi(name)` :123-128  <- RetroMixer.lua:setCell, SoundSystem:Melody, SoundSystem:PlayNote
+- `SoundSystem:Melody(text, bpm, preset)` :132-142  -> SoundSystem:NoteToMidi, playNotes  <- cmd:play
+- `SoundSystem:StopAll()` :144-149  <- CLI:HandleKey, IARG-OS.lua:guard, IARG-OS.lua:reboot, RetroMixer.lua:stop, cmd:sound
+- `SoundSystem:SetVolume(vol)` :154-157  <- IARG-OS.lua:applyConfig, SoundSystem:Init, cmd:volume
+- `SoundSystem:GetVolume()` :159-159  <- SysInfo.lua:drawGadget, Topbar:Draw, cmd:settings, cmd:volume
+- `SoundSystem:SetSfx(on)` :160-160  <- IARG-OS.lua:applyConfig, cmd:sound
+- `SoundSystem:IsSfxOn()` :161-161  <- cmd:settings, cmd:sound
+
+## Scripts/Core/Utils.lua
+- `Utils:SetAltGr(held)` :82-82  <- IARG-OS.lua:eventChannel1, cmd:keys
+- `Utils:GetLayout()` :83-83  <- IARG-OS.lua:applyConfig, SysInfo.lua:drawGadget, cmd:keys, cmd:settings
+- `Utils:SetLayout(name)` :85-89  <- IARG-OS.lua:applyConfig, cmd:keys
+- `Utils:InputToChar(name, shift)` :91-103  <- Calculator:HandleKey, TextPad:HandleKey, Utils:EditField, cmd:keys
+- `Utils:EditField(field, name, shift, ctrl, maxLen)` :109-151  -> Utils:InputToChar  <- AIChat:HandleKey, CLI:HandleKey, Calculator.lua:press, Calculator:HandleKey, RetroMixer:HandleKey, TextPad.lua:promptKey
+- `Utils:FieldView(field, width)` :154-157  <- CLI:Draw, Calculator:Draw, RetroMixer:Draw, TextPad:Draw
+- `Utils:GetSpriteCoords(ch)` :164-180  <- Utils:DrawText
+- `Utils:FixEncoding(s)` :209-219  <- AIChat.lua:export, AIChat.lua:pushMessage, AIChat:HandleKey, AIClient.lua:errorText, AIClient:ToScreen, CLI:Out, TextPad:Init, cmd:weather ... (9)
+- `Utils:ToUTF8(s)` :223-236  <- AIChat.lua:send, AIClient:Config, Net:Escape, cmd:ask
+- `Utils:WrapText(txt, maxW)` :242-270  <- AIChat.lua:push, cmd:ask, cmd:cowsay, cmd:help
+- `Utils:SetPlainFont(font)` :279-279  <- IARG-OS.lua:(top level)
+- `Utils:SetPlainAlways(on)` :280-280  <- Topbar:SetTheme
+- `Utils:DrawText(video, font, x, y, txt, col, plain)` :283-294  -> Utils:GetSpriteCoords  <- AIChat.lua:text, CLI:Draw, Calculator.lua:text, Chess.lua:text, Mines.lua:text, Mines:Draw, RetroMixer.lua:text, RetroMixer:Draw ... (16)
+- `Utils:DrawCentered(video, font, x, w, y, txt, col, plain)` :297-299  -> Utils:DrawText  <- Calculator:Draw, IARG-OS.lua:drawBoot, SystemInfo:Draw, Topbar:Draw, Utils:DrawDialog
+- `Utils:DrawDialog(video, font, theme, title, lines, accent)` :302-315  -> Utils:DrawCentered  <- Chess:Draw, Snake:Draw, Tetris:Draw, TextPad:Draw
+- `Utils:Columns(items, width)` :318-333  <- CLI.lua:complete, cmd:keys
+
+## Scripts/Core/VFS.lua
+- `local newNode(id, name, ntype, parent)` :17-19  <- VFS:CreateFile, VFS:Deserialize, VFS:Init
+- `VFS:Init()` :21-26  -> newNode  <- SaveSystem:Load, SaveSystem:Wipe, VFS:Deserialize
+- `VFS:GetRoot()` :28-28  <- AIChat.lua:export, AIChat.lua:loadSession, AIChat.lua:saveSession, AIClient:Config, CLI:GetCWD, CLI:Init, IARG-OS.lua:openConsole, TextPad:Init ... (9)
+- `VFS:Exists(node)` :31-33  <- CLI:GetCWD, RetroMixer.lua:save, RetroMixer:Init, TextPad.lua:save, cmd:cd
+- `VFS:GetChildren(n)` :35-38  <- Shell.lua:expandGlob, Shell:Complete, cmd:du
+- `VFS:IsHidden(node)` :43-45  <- Shell.lua:expandGlob, Shell:Complete, VFS:Walk, cmd:du, cmd:ls, findLoose
+- `VFS:ValidName(name)` :48-55  <- TextPad.lua:rename, VFS:ResolveNew, cmd:rename
+- `VFS:TypeFor(name)` :58-60  <- RetroMixer.lua:save, TextPad.lua:saveAs, VFS:Copy, VFS:Move, VFS:Write, cmd:touch
+- `VFS:CreateFile(parent, name, ntype, data)` :67-76  -> VFS:CountNodes, VFS:FindChild, newNode  <- AIChat.lua:saveSession, RetroMixer.lua:save, TextPad.lua:saveAs, VFS:Copy, VFS:CreateFolder, VFS:Write, cmd:touch
+- `VFS:CreateFolder(parent, name)` :78-80  -> VFS:CreateFile  <- cmd:mkdir
+- `VFS:Delete(node)` :82-90  <- cmd:rm
+- `VFS:IsInside(node, folder)` :93-99  <- VFS:Copy, VFS:Move, cmd:rm
+- `VFS:Move(node, newParent, newName)` :104-119  -> VFS:FindChild, VFS:IsInside, VFS:TypeFor  <- TextPad.lua:rename, cmd:mv, cmd:rename
+- `VFS:Copy(node, newParent, newName)` :122-133  -> VFS:CountNodes, VFS:CreateFile, VFS:IsInside, VFS:TypeFor  <- cmd:cp
+- `VFS:GetPath(node)` :138-142  <- VFS:DisplayPath
+- `VFS:DisplayPath(node)` :145-147  -> VFS:GetPath  <- AIChat.lua:export, CLI.lua:promptText, Commands.lua:transfer, IARG-OS.lua:update, RetroMixer.lua:writeFile, TextPad.lua:saveAs, cmd:find, cmd:mkdir ... (12)
+- `VFS:FindChild(folder, name)` :150-156  <- AIChat.lua:export, AIChat.lua:loadSession, AIChat.lua:saveSession, AIClient:Config, VFS:CreateFile, VFS:Move, findLoose
+- `local findLoose(folder, name)` :159-165  -> VFS:FindChild, VFS:IsHidden  <- VFS:Resolve
+- `VFS:Resolve(path, cwd)` :169-184  -> findLoose  <- Commands.lua:destination, Commands.lua:transfer, Ctx:Node, IARG-OS.lua:openConsole, RetroMixer.lua:findClip, Shell.lua:expandGlob, Shell:Complete, VFS:ResolveNew ... (11)
+- `VFS:ResolveNew(path, cwd)` :188-200  -> VFS:Resolve, VFS:ValidName  <- Commands.lua:destination, RetroMixer.lua:save, TextPad.lua:saveAs, VFS:Write, cmd:mkdir, cmd:touch
+- `VFS:Write(path, cwd, text, append)` :204-215  -> VFS:CreateFile, VFS:Resolve, VFS:ResolveNew, VFS:TypeFor  <- AIChat.lua:export, Shell.lua:runPipe, cmd:edit, cmd:wget
+- `VFS:Walk(node, fn, depth)` :218-223  -> VFS:IsHidden  <- cmd:find, cmd:tree
+- `VFS:CountNodes(node)` :226-235  <- SysInfo.lua:drawGadget, VFS:Copy, VFS:CreateFile, cmd:df, cmd:fetch, cmd:rm
+- `VFS:SizeOf(node)` :238-242  <- cmd:du
+- `VFS:Serialize()` :247-258  -> r  <- SaveSystem:Save
+- `local r(node)` :249-256  <- VFS:Serialize
+- `VFS:Deserialize(list)` :260-281  -> VFS:Init, newNode  <- SaveSystem:Load
+
+## Scripts/Data/BD.lua
+- `BD.BuildThemes()` :149-168  <- IARG-OS.lua:startSystem
+
+## Scripts/Games/Chess.lua
+- `local worth(piece, sq)` :69-72  <- put
+- `local put(sq, piece)` :74-79  -> worth  <- make, resetPosition
+- `local resetPosition()` :81-97  -> put  <- newGame
+- `local attacked(sq, by)` :99-112  <- generate, inCheck
+- `local inCheck(side)` :114-114  -> attacked  <- legalMoves, quiesce, search, startTurn
+- `local addPawn(list, from, to, gain)` :119-127  <- generate
+- `local generate(capturesOnly)` :130-181  -> addPawn, attacked  <- legalMoves, quiesce, search
+- `local make(m)` :187-212  -> put  <- legalMoves, play, quiesce, search, think
+- `local unmake(m, u)` :214-226  <- legalMoves, quiesce, search, think
+- `local legalMoves()` :228-236  -> generate, inCheck, make, unmake  <- startTurn, think
+- `local positionKey()` :239-244  <- drawn, newGame, play, takeBack, think
+- `local breathe()` :252-255  <- quiesce, search
+- `local order(list)` :258-264  <- quiesce, search, think
+- `local quiesce(alpha, beta)` :267-286  -> breathe, generate, inCheck, make, order, unmake  <- search
+- `local search(depth, alpha, beta, ply, quiet)` :288-309  -> breathe, generate, inCheck, make, order, quiesce, unmake  <- think
+- `local think(level)` :311-328  -> legalMoves, make, order, positionKey, search, unmake  <- startTurn
+- `local snapshot()` :351-353  <- play
+- `local squareName(sq)` :355-355  <- play
+- `local unpick()` :357-357  <- Chess:HandleKey, choose, startTurn
+- `local finish(title, text, kind, onNext)` :359-362  -> text  <- startTurn
+- `local drawn()` :364-376  -> positionKey  <- startTurn
+- `startTurn()` :381-425  -> SoundSystem:Sfx, drawn, finish, inCheck, legalMoves, newGame, think, unpick  <- (top level), newGame, play, takeBack
+- `newGame()` :427-433  -> positionKey, resetPosition, startTurn  <- (top level), Chess:HandleKey, Chess:Init, startTurn
+- `local play(m)` :435-447  -> SoundSystem:Sfx, make, positionKey, snapshot, squareName, startTurn  <- Chess:Update, choose, promote
+- `local takeBack()` :450-459  -> positionKey, startTurn  <- Chess:HandleKey
+- `local choose(sq)` :461-478  -> SoundSystem:Sfx, play, unpick  <- Chess:HandleKey, Chess:HandleMouse
+- `local promote(piece)` :483-486  -> play  <- Chess:HandleKey, Chess:HandleMouse
+- `Chess:Init(video, font, theme, onClose)` :498-507  -> newGame
+- `Chess:HandleKey(name)` :511-534  -> choose, newGame, promote, takeBack, unpick
+- `Chess:HandleMouse(button, x, y, down)` :536-547  -> choose, promote
+- `Chess:Update()` :549-564  -> play
+- `local text(x, y, txt, col)` :569-569  -> Utils:DrawText  <- Chess:Draw, drawBoard, finish
+- `local drawPiece(x, y, piece)` :571-573  <- Chess:Draw, drawBoard, drawTaken
+- `local drawBoard()` :575-600  -> drawPiece, text  <- Chess:Draw
+- `local drawTaken(y, side)` :602-610  -> drawPiece  <- Chess:Draw
+- `Chess:Draw()` :612-655  -> Utils:DrawDialog, drawBoard, drawPiece, drawTaken, text
+
+## Scripts/Games/Mines.lua
+- `local level()` :29-29  <- Mines:Draw, Mines:HandleKey, dig, newGame, placeMines
+- `local around(x, y, fn)` :31-38  <- dig, open, placeMines
+- `local newGame()` :40-51  -> level  <- Mines:HandleKey, Mines:HandleMouse, Mines:Init
+- `local placeMines(sx, sy)` :54-65  -> around, level  <- dig
+- `local open(x, y)` :67-85  -> SoundSystem:Sfx, around  <- dig
+- `local dig(x, y)` :87-110  -> SaveSystem:AddScore, SoundSystem:Sfx, around, level, open, placeMines  <- Mines:HandleKey, Mines:HandleMouse
+- `local flag(x, y)` :112-118  -> SoundSystem:Sfx  <- Mines:HandleKey, Mines:HandleMouse
+- `Mines:Init(video, font, theme, onClose)` :120-123  -> newGame
+- `Mines:HandleKey(name)` :127-146  -> dig, flag, level, newGame
+- `Mines:HandleMouse(button, x, y, down)` :148-155  -> dig, flag, newGame
+- `Mines:Update()` :157-159
+- `Mines:Draw()` :163-202  -> SaveSystem:GetScores, Utils:DrawText, level, text
+- `local text(x, y, txt, col)` :164-164  -> Utils:DrawText  <- Mines:Draw
+
+## Scripts/Games/Snake.lua
+- `local occupied(x, y)` :29-34  <- freeCell
+- `local freeCell()` :36-42  -> occupied  <- newGame, step
+- `local newGame()` :44-52  -> freeCell  <- Snake:HandleKey, Snake:Init
+- `local finish()` :54-59  -> SaveSystem:AddScore, SoundSystem:Sfx  <- step
+- `local step()` :61-90  -> SoundSystem:Sfx, finish, freeCell  <- Snake:Update
+- `Snake:Init(video, font, theme, onClose)` :92-95  -> newGame
+- `Snake:OnClose()` :98-101  -> SaveSystem:AddScore
+- `Snake:HandleKey(name)` :103-118  -> newGame
+- `Snake:Update()` :120-131  -> step
+- `Snake:Draw()` :133-169  -> SaveSystem:GetScores, Utils:DrawDialog, cell, text
+- `local text(y, txt, col)` :134-134  -> Utils:DrawText  <- Snake:Draw
+- `local cell(x, y, col, inset)` :135-138  <- Snake:Draw
+
+## Scripts/Games/Tetris.lua
+- `local tp(x, y, txt, col)` :136-136  -> Utils:DrawText  <- Tetris:Draw, stat
+- `local newBoard()` :141-148  <- newGame
+- `local getCells(piece)` :150-158  <- Tetris:Draw, isValid, lockPiece
+- `local isValid(piece, dr, dc, drot)` :160-173  -> getCells  <- Tetris:HandleKey, Tetris:Update, enter, getGhostRow, moveSide, rotate
+- `local nextFromBag()` :176-181  <- hold, lockPiece, newGame
+- `local finish()` :183-188  -> SaveSystem:AddScore, SoundSystem:Sfx  <- enter
+- `local enter(piece)` :191-195  -> finish, isValid  <- hold, lockPiece, newGame
+- `local clearLines()` :197-213  <- lockPiece
+- `local lockPiece()` :215-239  -> SoundSystem:Sfx, clearLines, enter, getCells, nextFromBag  <- Tetris:Update, hardDrop
+- `local newGame()` :241-249  -> enter, newBoard, nextFromBag  <- Tetris:HandleKey, Tetris:Init
+- `local delayLock()` :252-257  <- moveSide, rotate
+- `local getGhostRow()` :259-263  -> isValid  <- Tetris:Draw, hardDrop
+- `local hardDrop()` :265-270  -> getGhostRow, lockPiece  <- Tetris:HandleKey
+- `local rotate(dir)` :272-289  -> SoundSystem:Sfx, delayLock, isValid  <- Tetris:HandleKey
+- `local drawBlock(r, c, col)` :294-298  <- Tetris:Draw
+- `local drawSmallBlock(px, py, col)` :300-302  <- drawPreview
+- `Tetris:Init(video, font, theme, onClose)` :307-317  -> newGame
+- `Tetris:OnClose()` :320-323  -> SaveSystem:AddScore
+- `local hold()` :325-335  -> enter, nextFromBag  <- Tetris:HandleKey
+- `local moveSide(dc)` :337-343  -> SoundSystem:Sfx, delayLock, isValid  <- Tetris:HandleKey
+- `Tetris:HandleKey(name)` :345-368  -> hardDrop, hold, isValid, moveSide, newGame, rotate
+- `Tetris:Update()` :370-384  -> isValid, lockPiece
+- `local drawPreview(piece, y, col)` :389-394  -> drawSmallBlock  <- Tetris:Draw
+- `Tetris:Draw()` :396-458  -> SaveSystem:GetScores, Utils:DrawDialog, drawBlock, drawPreview, getCells, getGhostRow, stat, tp
+- `local stat(y, label, value)` :438-441  -> tp  <- Tetris:Draw
+
+## Scripts/Shell/CLI.lua
+- `local pushLine(segs)` :32-36  <- CLI:Out
+- `CLI:Out(text, kind)` :41-51  -> Utils:FixEncoding, pushLine  <- CLI:HandleKey, CLI:Init, IARG-OS.lua:guard, IARG-OS.lua:onClose, IARG-OS.lua:openConsole, Shell:Run, complete, submit
+- `CLI:Clear()` :53-56  <- CLI:HandleKey, cmd:clear
+- `CLI:Init(video, font, themeData, onLaunch)` :61-71  -> CLI:Out, VFS:GetRoot  <- IARG-OS.lua:openConsole
+- `CLI:SetTheme(t)` :73-73  <- cmd:theme
+- `CLI:GetHistory()` :74-74  <- cmd:history
+- `CLI:GetCWD()` :77-80  -> VFS:Exists, VFS:GetRoot  <- Commands.lua:destination, Commands.lua:transfer, Ctx:Node, IARG-OS.lua:init, IARG-OS.lua:update, RetroMixer.lua:findClip, RetroMixer.lua:save, Shell.lua:expandGlob ... (20)
+- `CLI:SetCWD(node)` :82-82  <- cmd:cd
+- `CLI:Launch(app, data)` :85-85  <- Commands.lua:(top level), Commands.lua:launcher, cmd:ask, cmd:calc, cmd:edit, cmd:format, cmd:reboot, cmd:saver ... (9)
+- `local promptText()` :90-94  -> CLI:GetCWD, VFS:DisplayPath  <- CLI:Draw, submit
+- `local setInput(text)` :96-98  <- CLI:HandleKey, browseHistory, submit
+- `local visibleLines()` :100-102  <- CLI:Draw, CLI:HandleKey, scrollBy
+- `local scrollBy(n)` :104-106  -> visibleLines  <- CLI:HandleKey
+- `local browseHistory(step)` :108-112  -> setInput  <- CLI:HandleKey
+- `local submit()` :114-126  -> CLI:Out, Shell:Run, promptText, setInput  <- CLI:HandleKey
+- `local complete()` :128-137  -> CLI:Out, Shell:Complete, Utils:Columns  <- CLI:HandleKey
+- `CLI:HandleKey(name, shift, ctrl)` :139-159  -> CLI:Clear, CLI:Out, Shell:Cancel, Shell:IsBusy, SoundSystem:StopAll, Utils:EditField, browseHistory, complete, scrollBy, setInput, submit, visibleLines
+- `CLI:Update()` :164-166
+- `CLI:Draw()` :168-206  -> Shell:IsBusy, Utils:DrawText, Utils:FieldView, promptText, visibleLines
+
+## Scripts/Shell/Commands.lua
+- `Commands:Add(name, group, usage, desc, fn, extra)` :35-40  <- (top level)
+- `Commands:Get(name)` :42-42  <- Shell.lua:parse, Shell.lua:runCommand, Shell:Complete, cmd:help, launcher
+- `Commands:Names()` :44-51  <- Commands:Nearest, Shell:Complete, options
+- `local distance(a, b)` :54-67  -> row  <- Commands:Nearest
+- `local sortedLetters(word)` :69-73  <- Commands:Nearest
+- `Commands:Nearest(name)` :76-84  -> Commands:Names, distance, sortedLetters  <- Shell.lua:runCommand
+- `local pad(text, width)` :86-86  <- cmd:cowsay, cmd:keys, cmd:ls, launcher, row
+- `local splitLines(text)` :88-94  <- cmd:cat, cmd:grep, cmd:head, cmd:sh, cmd:sort, cmd:tail, cmd:wc
+- `local toNumber(text, low, high)` :96-100  <- cmd:cal, cmd:dice, cmd:saver, cmd:sleep, cmd:volume
+- `cmd:help(ctx)` :105-129  -> Commands:Get, Utils:WrapText
+- `local options()` :129-129  -> Commands:Names
+- `cmd:ls(ctx)` :134-181  -> VFS:IsHidden, kind, label, pad
+- `local label(n)` :158-158  <- bar, cmd:ls, row
+- `local kind(n)` :159-159  <- cmd:do, cmd:ls, cmd:sh
+- `cmd:cd(ctx)` :185-197  -> CLI:GetCWD, CLI:SetCWD, VFS:Exists, VFS:GetRoot
+- `cmd:pwd(ctx)` :199-201  -> CLI:GetCWD, VFS:DisplayPath
+- `cmd:tree(ctx)` :203-213  -> VFS:DisplayPath, VFS:Walk
+- `cmd:mkdir(ctx)` :215-224  -> CLI:GetCWD, VFS:CreateFolder, VFS:DisplayPath, VFS:ResolveNew
+- `cmd:touch(ctx)` :226-235  -> CLI:GetCWD, VFS:CreateFile, VFS:DisplayPath, VFS:ResolveNew, VFS:TypeFor
+- `cmd:rm(ctx)` :237-253  -> CLI:GetCWD, VFS:CountNodes, VFS:Delete, VFS:IsInside
+- `local destination(ctx, source, path)` :256-264  -> CLI:GetCWD, VFS:Resolve, VFS:ResolveNew  <- transfer
+- `local transfer(ctx, verb, fn)` :266-283  -> CLI:GetCWD, VFS:DisplayPath, VFS:Resolve, destination  <- cmd:cp, cmd:mv
+- `cmd:cp(ctx)` :285-293  -> VFS:Copy, transfer
+- `cmd:mv(ctx)` :295-297  -> VFS:Move, transfer
+- `cmd:rename(ctx)` :299-309  -> VFS:Move, VFS:ValidName
+- `cmd:find(ctx)` :311-324  -> CLI:GetCWD, VFS:DisplayPath, VFS:Walk
+- `cmd:du(ctx)` :326-336  -> VFS:GetChildren, VFS:IsHidden, VFS:SizeOf
+- `cmd:df(ctx)` :338-348  -> SaveSystem:LastError, SaveSystem:Usage, VFS:CountNodes, bar
+- `local bar(label, used, total, unit)` :339-343  -> label  <- cmd:df
+- `cmd:cat(ctx)` :353-364  -> splitLines
+- `cmd:head(ctx)` :366-371  -> splitLines
+- `cmd:tail(ctx)` :373-378  -> splitLines
+- `cmd:grep(ctx)` :380-397  -> CLI:GetCWD, VFS:Resolve, splitLines
+- `cmd:sort(ctx)` :399-413  -> key, splitLines
+- `local key(s)` :403-403  <- cmd:keys, cmd:sort
+- `cmd:wc(ctx)` :415-420  -> splitLines
+- `cmd:echo(ctx)` :422-424
+- `cmd:edit(ctx)` :426-437  -> CLI:GetCWD, CLI:Launch, VFS:Resolve, VFS:Write
+- `local launcher(ctx, usage)` :455-469  -> CLI:Launch, Commands:Get, pad  <- cmd:game, cmd:run
+- `local appNames()` :471-475  <- (top level)
+- `cmd:run(ctx)` :477-479  -> launcher
+- `cmd:game(ctx)` :481-483  -> launcher
+- `local options#2()` :483-483
+- `cmd:sys()` :492-492  -> CLI:Launch
+- `cmd:calc(ctx)` :494-499  -> CLI:Launch, Expr:Eval, Expr:Format
+- `cmd:scores(ctx)` :501-511  -> SaveSystem:GetScores
+- `local options#3()` :511-511
+- `cmd:clear()` :516-516  -> CLI:Clear
+- `cmd:theme(ctx)` :518-540  -> CLI:SetTheme, Topbar:SetTheme
+- `local options#4()` :540-544
+- `cmd:volume(ctx)` :546-556  -> SoundSystem:GetVolume, SoundSystem:IsAvailable, SoundSystem:SetVolume, SoundSystem:Sfx, toNumber
+- `cmd:sound(ctx)` :558-576  -> SoundSystem:EffectNames, SoundSystem:IsSfxOn, SoundSystem:PlaySample, SoundSystem:SetSfx, SoundSystem:Sfx, SoundSystem:StopAll
+- `local options#5()` :576-580  -> SoundSystem:EffectNames
+- `cmd:user(ctx)` :582-588
+- `cmd:keys(ctx)` :590-611  -> Utils:Columns, Utils:GetLayout, Utils:InputToChar, Utils:SetAltGr, Utils:SetLayout, key, pad
+- `local options#6()` :611-611
+- `cmd:alias(ctx)` :613-627  -> Shell:Aliases, Shell:SetAlias
+- `cmd:unalias(ctx)` :629-636  -> Shell:Aliases, Shell:SetAlias
+- `cmd:history(ctx)` :638-641  -> CLI:GetHistory
+- `cmd:sh(ctx)` :643-653  -> Shell:RunLines, kind, splitLines
+- `cmd:sleep(ctx)` :655-659  -> Shell:After, toNumber
+- `cmd:date(ctx)` :665-669
+- `local weekday(y, m, d)` :672-676  <- cmd:cal, cmd:weather
+- `cmd:cal(ctx)` :678-698  -> toNumber, weekday
+- `cmd:uptime(ctx)` :700-703
+- `cmd:fetch(ctx)` :705-725  -> Net:Problem, SaveSystem:Usage, VFS:CountNodes, row
+- `cmd:saver(ctx)` :727-737  -> CLI:Launch, toNumber
+- `local options#7()` :737-737
+- `cmd:settings(ctx)` :739-750  -> AIClient:Config, SoundSystem:GetVolume, SoundSystem:IsSfxOn, Utils:GetLayout, row
+- `local row(label, value, how)` :740-742  -> label, pad  <- cmd:fetch, cmd:settings, distance
+- `cmd:ver(ctx)` :752-754
+- `cmd:reboot()` :756-758  -> CLI:Launch
+- `cmd:format(ctx)` :760-770  -> CLI:Launch, SaveSystem:Wipe
+- `cmd:ask(ctx)` :782-805  -> AIClient:Chat, AIClient:ToScreen, CLI:Launch, Utils:ToUTF8, Utils:WrapText
+- `cmd:do(ctx)` :807-819  -> Shell:RunLines, kind
+- `cmd:weather(ctx)` :830-862  -> Json:Decode, Net:Escape, Net:Get, Utils:FixEncoding, fail, weekday
+- `local fail(err)` :835-835  <- cmd:weather
+- `cmd:wget(ctx)` :864-892  -> CLI:GetCWD, Net:Get, Utils:FixEncoding, VFS:DisplayPath, VFS:Write
+- `cmd:fortune(ctx)` :912-914
+- `cmd:cowsay(ctx)` :916-924  -> Utils:WrapText, pad
+- `cmd:dice(ctx)` :926-936  -> toNumber
+- `cmd:play(ctx)` :938-944  -> SoundSystem:IsAvailable, SoundSystem:Melody
+
+## Scripts/Shell/Shell.lua
+- `local readAliases()` :31-35  <- Shell:Aliases, Shell:Complete, Shell:SetAlias, expandAlias
+- `Shell:Aliases()` :37-37  -> readAliases  <- cmd:alias, cmd:unalias
+- `Shell:SetAlias(name, value)` :39-45  -> readAliases  <- cmd:alias, cmd:unalias
+- `local readToken(line, i)` :52-65  <- expandAlias, parse
+- `local expandAlias(line, i)` :68-77  -> readAliases, readToken  <- parse
+- `local parse(line)` :80-133  -> Commands:Get, expandAlias, readToken  <- step
+- `local expandGlob(text)` :136-148  -> CLI:GetCWD, VFS:GetChildren, VFS:IsHidden, VFS:Resolve  <- runCommand
+- `Ctx:Out(text, kind)` :162-170
+- `Ctx:Note(text, kind)` :173-173
+- `Ctx:Err(text)` :175-179  -> SoundSystem:Sfx  <- Ctx:Node, Ctx:Save, Ctx:Text, Ctx:Usage
+- `Ctx:Usage()` :181-183  -> Ctx:Err  <- Ctx:Text
+- `Ctx:Defer()` :186-189
+- `Ctx:Node(path)` :192-196  -> CLI:GetCWD, Ctx:Err, VFS:Resolve  <- Ctx:Text
+- `Ctx:Text(i)` :200-211  -> Ctx:Err, Ctx:Node, Ctx:Usage
+- `Ctx:Save()` :214-218  -> Ctx:Err, SaveSystem:LastError, SaveSystem:Save
+- `local runCommand(cmd, input, piped, sink, cb)` :223-272  -> Commands:Get, Commands:Nearest, done, expandGlob  <- runPipe
+- `local done()` :254-256  <- runCommand
+- `local runPipe(pipe, k, input, sink, cb)` :274-291  -> CLI:GetCWD, SaveSystem:LastError, SaveSystem:Save, VFS:Write, runCommand  <- runList
+- `local runList(list, i, prevOk, sink, cb)` :293-298  -> runPipe  <- step
+- `Shell:RunLines(lines, sink, cb)` :301-325  -> step  <- Shell:Run, cmd:do, cmd:sh
+- `local step(i, ok)` :308-323  -> parse, runList  <- Shell:RunLines
+- `Shell:Run(line)` :328-335  -> CLI:Out, Shell:RunLines  <- CLI.lua:submit, IARG-OS.lua:openConsole
+- `Shell:IsBusy()` :337-337  <- CLI:Draw, CLI:HandleKey, IARG-OS.lua:update
+- `Shell:Cancel()` :339-344  <- CLI:HandleKey, IARG-OS.lua:reboot
+- `Shell:After(seconds, fn)` :347-349  <- cmd:sleep
+- `Shell:Update(dt)` :351-362
+- `Shell:Complete(before)` :369-420  -> CLI:GetCWD, Commands:Get, Commands:Names, VFS:GetChildren, VFS:IsHidden, VFS:Resolve, readAliases  <- CLI.lua:complete
+
+## Scripts/Shell/Topbar.lua
+- `Topbar:Init(video, font, sprLogo, sprSys, realityChip)` :27-33  <- IARG-OS.lua:startSystem
+- `Topbar:SetTheme(t)` :35-38  -> Utils:SetPlainAlways  <- IARG-OS.lua:startSystem, cmd:theme
+- `local clockText()` :40-44  <- Topbar:Draw
+- `Topbar:Draw(title)` :47-80  -> Net:IsBusy, SaveSystem:LastError, SoundSystem:GetVolume, Utils:DrawCentered, Utils:DrawText, clockText, status  <- IARG-OS.lua:update
+- `local status(text, col)` :73-76  -> Utils:DrawText  <- Topbar:Draw

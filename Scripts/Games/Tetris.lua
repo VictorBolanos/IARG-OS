@@ -1,13 +1,16 @@
 ---------------------------------------------------------------------------
 -- Tetris.lua -- Classic Tetris for IARG-OS
 -- Launch with: game tetris
--- Controls: Left/Right=move  Up=rotate  Down=soft drop  Space=hard drop
---           P=pause  Esc=exit
+-- Controls: Left/Right=move  Up/Z=rotate  Down=soft drop  Space=hard drop
+--           C=hold  P=pause  Enter=new game when it ends  Esc=exit
 ---------------------------------------------------------------------------
 
--- BD, Utils are globals loaded by IARG-OS.lua
+-- BD, Utils, SaveSystem, SoundSystem are globals loaded by IARG-OS.lua
 
-Tetris = {}
+Tetris = {
+    -- Up (rotate) must not repeat while held
+    KeyRepeat = { LeftArrow = true, RightArrow = true, DownArrow = true },
+}
 
 ---------------------------------------------------------------------------
 -- Layout constants
@@ -16,15 +19,10 @@ local BLOCK     = 7       -- px per cell
 local BOARD_W   = 10      -- columns
 local BOARD_H   = 20      -- rows
 
--- High scores (left side)
-local HX        = 4       -- high scores X position
-
--- Board position (centered horizontally, topbar-aware, moved right for high scores)
-local BX        = 209     -- board left pixel (moved right to make space)
+local HX        = 6       -- high scores and controls X position
+local BX        = 133     -- board left pixel (centered)
 local BY        = 16      -- board top pixel (BD.CONTENT_Y + 4)
-
--- Sidebar
-local SX        = BX + BOARD_W * BLOCK + 6   -- 323
+local SX        = BX + BOARD_W * BLOCK + 10   -- score panel
 
 ---------------------------------------------------------------------------
 -- Tetrominoes: each piece = list of {row,col} offsets from pivot
@@ -115,31 +113,27 @@ local nextPiece = nil
 local holdPiece = nil
 local canHold   = true
 
+local bag       = {}    -- pieces still to come out of the current set of 7
+
 local score     = 0
 local lines     = 0
 local level     = 1
+local combo     = 0     -- consecutive pieces that cleared lines
 local gameOver  = false
-local highScores = {}  -- Top 10 high scores
 local paused    = false
-local scoreSaved = false -- Track if current score has been saved
+local rank      = nil   -- place in the high scores when it ends
 
 local dropTimer    = 0
 local dropInterval = 48   -- ticks between auto-drops (decreases with level)
 
+local LOCK_DELAY   = 30   -- ticks before piece locks after landing
+local MAX_RESETS   = 15   -- moves that can delay the lock of one piece
 local lockTimer    = 0
-local lockDelay    = 30   -- ticks before piece locks after landing
+local lockResets   = 0
 
----------------------------------------------------------------------------
--- Local tp
+local flash = nil         -- { rows, ticks } white rows after clearing
 
-local function tp(x, y, txt, col)
-    if not _font or not _video then return end
-    for i = 1, #txt do
-        local ch = txt:sub(i, i)
-        _video:DrawSprite(vec2(x+(i-1)*BD.CHAR_W, y), _font,
-            ch:byte()%32, math.floor(ch:byte()/32), col, color.clear)
-    end
-end
+local function tp(x, y, txt, col) Utils:DrawText(_video, _font, x, y, txt, col) end
 
 ---------------------------------------------------------------------------
 -- Board helpers
@@ -178,52 +172,88 @@ local function isValid(piece, dr, dc, drot)
     return true
 end
 
+-- Every set of 7 pieces has one of each, in random order
+local function nextFromBag()
+    if #bag == 0 then
+        for i = 1, #PIECES do table.insert(bag, math.random(#bag + 1), i) end
+    end
+    return { type = table.remove(bag), rot = 1, row = 1, col = 4 }
+end
+
+local function finish()
+    if gameOver then return end
+    gameOver = true
+    rank = SaveSystem:AddScore("tetris", score, { lines = lines, level = level })
+    SoundSystem:Sfx("gameover")
+end
+
+-- Puts a piece in play. The game ends if it does not fit.
+local function enter(piece)
+    curPiece = piece
+    dropTimer, lockTimer, lockResets = 0, 0, 0
+    if not isValid(curPiece, 0, 0) then finish() end
+end
+
+local function clearLines()
+    local cleared = {}
+    for row = 1, BOARD_H do
+        local full = true
+        for c = 1, BOARD_W do
+            if board[row][c] == 0 then full = false; break end
+        end
+        if full then table.insert(cleared, row) end
+    end
+    for _, row in ipairs(cleared) do
+        table.remove(board, row)
+        local empty = {}
+        for c = 1, BOARD_W do empty[c] = 0 end
+        table.insert(board, 1, empty)
+    end
+    return cleared
+end
+
 local function lockPiece()
     local col = PIECES[curPiece.type].color
     for _, cell in ipairs(getCells(curPiece)) do
-        if cell.r >= 1 then
-            board[cell.r][cell.c] = col
-        else
-            gameOver = true
-            return
-        end
+        if cell.r >= 1 then board[cell.r][cell.c] = col end
     end
-    -- Clear full lines
-    local cleared = 0
-    local r = BOARD_H
-    while r >= 1 do
-        local full = true
-        for c = 1, BOARD_W do
-            if board[r][c] == 0 then full = false; break end
-        end
-        if full then
-            cleared = cleared + 1
-            table.remove(board, r)
-            local newRow = {}
-            for c = 1, BOARD_W do newRow[c] = 0 end
-            table.insert(board, 1, newRow)
-        else
-            r = r - 1
-        end
+    local cleared = clearLines()
+    if #cleared > 0 then
+        local pts = { 100, 300, 500, 800 }
+        score = score + (pts[#cleared] + 50 * combo) * level
+        combo = combo + 1
+        lines = lines + #cleared
+        flash = { rows = cleared, ticks = 6 }
+        local newLevel = math.floor(lines / 10) + 1
+        SoundSystem:Sfx(newLevel > level and "level" or "line")
+        level = newLevel
+        dropInterval = math.max(4, 48 - (level - 1) * 4)
+    else
+        combo = 0
+        SoundSystem:Sfx("drop")
     end
-    if cleared > 0 then
-        local pts = {0, 100, 300, 500, 800}
-        score = score + (pts[cleared+1] or 800) * level
-        lines = lines + cleared
-        level = math.floor(lines / 10) + 1
-        dropInterval = math.max(6, 48 - (level-1)*4)
-    end
-    curPiece = nextPiece
-    nextPiece = {type=math.random(#PIECES), rot=1, row=0, col=4}
-    canHold  = true
-    dropTimer = 0
-    lockTimer = 0
-    if not isValid(curPiece, 0, 0) then gameOver = true end
+    canHold = true
+    local piece = nextPiece
+    nextPiece = nextFromBag()
+    enter(piece)
 end
 
-local function spawnPiece()
-    curPiece  = {type=math.random(#PIECES), rot=1, row=0, col=4}
-    nextPiece = {type=math.random(#PIECES), rot=1, row=0, col=4}
+local function newGame()
+    board = newBoard()
+    bag, holdPiece, canHold = {}, nil, true
+    score, lines, level, combo = 0, 0, 1, 0
+    gameOver, paused, rank, flash = false, false, nil, nil
+    dropInterval = 48
+    nextPiece = nextFromBag()
+    enter(nextFromBag())
+end
+
+-- A move of a landed piece gives more time before it locks, up to a limit
+local function delayLock()
+    if lockResets < MAX_RESETS then
+        lockTimer = 0
+        lockResets = lockResets + 1
+    end
 end
 
 local function getGhostRow()
@@ -233,8 +263,7 @@ local function getGhostRow()
 end
 
 local function hardDrop()
-    local dr = 0
-    while isValid(curPiece, dr+1, 0) do dr = dr + 1 end
+    local dr = getGhostRow()
     score = score + dr * 2
     curPiece.row = curPiece.row + dr
     lockPiece()
@@ -244,7 +273,7 @@ local function rotate(dir)
     local t    = PIECES[curPiece.type]
     local nrot = ((curPiece.rot - 1 + dir) % 4) + 1
     -- Try basic rotation, then wall kicks
-    local kicks = {{0,0},{0,-1},{0,1},{0,-2},{0,2}}
+    local kicks = {{0,0},{0,-1},{0,1},{0,-2},{0,2},{-1,0},{-1,-1},{-1,1}}
     for _, k in ipairs(kicks) do
         local p = {type=curPiece.type, rot=nrot,
                    row=curPiece.row+k[1], col=curPiece.col+k[2]}
@@ -252,7 +281,8 @@ local function rotate(dir)
             curPiece.rot = nrot
             curPiece.row = p.row
             curPiece.col = p.col
-            lockTimer = 0
+            delayLock()
+            SoundSystem:Sfx("rotate")
             return
         end
     end
@@ -272,350 +302,158 @@ local function drawSmallBlock(px, py, col)
 end
 
 ---------------------------------------------------------------------------
--- High Scores Management
-
-local function loadHighScores()
-    if SaveSystem and SaveSystem.LoadHighScores then
-        local saved = SaveSystem:LoadHighScores()
-        if saved and type(saved) == "table" then
-            highScores = saved
-        else
-            -- Initialize with empty scores if none exist
-            highScores = {}
-        end
-    else
-        highScores = {}
-    end
-end
-
-local function saveHighScores()
-    if SaveSystem and SaveSystem.SaveHighScores then
-        SaveSystem:SaveHighScores(highScores)
-    end
-end
-
-local function addHighScore(newScore)
-    if newScore > 0 then
-        -- Get current date from RealityChip0
-        local currentDate = "----------"
-        pcall(function()
-            local dt = gdt.RealityChip:GetDateTime()
-            currentDate = string.format("%04d-%02d-%02d", dt.year, dt.month, dt.day)
-        end)
-        
-        table.insert(highScores, {
-            score = newScore,
-            lines = lines,
-            level = level,
-            date = currentDate
-        })
-        
-        -- Sort by score (highest first)
-        table.sort(highScores, function(a, b) return a.score > b.score end)
-        
-        -- Keep only top 10
-        while #highScores > 10 do
-            table.remove(highScores, #highScores)
-        end
-        
-        saveHighScores()
-    end
-end
-
----------------------------------------------------------------------------
--- Init
+-- App
 
 function Tetris:Init(video, font, theme, onClose)
     _video   = video
     _font    = font
     _theme   = theme
     _onClose = onClose
-
-    -- Build colors
     COLORS = {}
     for i, d in ipairs(COLOR_DATA) do
         COLORS[i] = Color(d[1], d[2], d[3])
     end
-
-    -- Load high scores
-    loadHighScores()
-
-    board     = newBoard()
-    score     = 0
-    lines     = 0
-    level     = 1
-    gameOver  = false
-    paused    = false
-    scoreSaved = false  -- Reset score saved flag
-    holdPiece = nil
-    canHold   = true
-    dropTimer    = 0
-    lockTimer    = 0
-    dropInterval = 48
-
-    math.randomseed(1337)
-    spawnPiece()
+    newGame()
 end
 
----------------------------------------------------------------------------
--- HandleKey
+-- Leaving in the middle of a game also counts
+function Tetris:OnClose()
+    if not gameOver then SaveSystem:AddScore("tetris", score, { lines = lines, level = level }) end
+    gameOver = true
+end
 
-function Tetris:HandleKey(name, shift, ctrl)
-    if name == "Escape" then
-        if _onClose then _onClose() end
-        return
+local function hold()
+    if not canHold then return end
+    canHold = false
+    local held = holdPiece
+    holdPiece = { type = curPiece.type, rot = 1, row = 1, col = 4 }
+    if not held then
+        held = nextPiece
+        nextPiece = nextFromBag()
     end
-    if name == "P" or name == "Return" then
-        if not gameOver then paused = not paused end
-        return
+    enter(held)
+end
+
+local function moveSide(dc)
+    if isValid(curPiece, 0, dc) then
+        curPiece.col = curPiece.col + dc
+        delayLock()
+        SoundSystem:Sfx("move")
     end
+end
+
+function Tetris:HandleKey(name)
+    if name == "Escape" then _onClose(); return end
+    local enterKey = name == "Return" or name == "KeypadEnter"
     if gameOver then
-        -- Any key restarts
-        board     = newBoard()
-        score     = 0
-        lines     = 0
-        level     = 1
-        gameOver  = false
-        paused    = false
-        scoreSaved = false  -- Reset score saved flag for new game
-        holdPiece = nil
-        canHold   = true
-        dropTimer    = 0
-        lockTimer    = 0
-        dropInterval = 48
-        spawnPiece()
+        if enterKey then newGame() end
         return
     end
+    if name == "P" or enterKey then paused = not paused; return end
     if paused then return end
 
-    if name == "LeftArrow" then
-        if isValid(curPiece, 0, -1) then
-            curPiece.col = curPiece.col - 1
-            if not isValid(curPiece, 1, 0) then lockTimer = 0 end
-        end
-    elseif name == "RightArrow" then
-        if isValid(curPiece, 0, 1) then
-            curPiece.col = curPiece.col + 1
-            if not isValid(curPiece, 1, 0) then lockTimer = 0 end
-        end
-    elseif name == "UpArrow" then
-        rotate(1)
-    elseif name == "Z" then
-        rotate(-1)
+    if name == "LeftArrow" then moveSide(-1)
+    elseif name == "RightArrow" then moveSide(1)
+    elseif name == "UpArrow" or name == "X" then rotate(1)
+    elseif name == "Z" then rotate(-1)
+    elseif name == "Space" then hardDrop()
+    elseif name == "C" then hold()
     elseif name == "DownArrow" then
         if isValid(curPiece, 1, 0) then
             curPiece.row = curPiece.row + 1
             score = score + 1
             dropTimer = 0
         end
-    elseif name == "Space" then
-        hardDrop()
-    elseif name == "C" or name == "LeftShift" then
-        -- Hold piece
-        if canHold then
-            canHold = false
-            if holdPiece then
-                local tmp = holdPiece
-                holdPiece = {type=curPiece.type, rot=1}
-                curPiece  = {type=tmp.type, rot=1, row=0, col=4}
-            else
-                holdPiece = {type=curPiece.type, rot=1}
-                curPiece  = nextPiece
-                nextPiece = {type=math.random(#PIECES), rot=1, row=0, col=4}
-            end
-            if not isValid(curPiece, 0, 0) then gameOver = true end
-            dropTimer = 0
-        end
     end
 end
 
----------------------------------------------------------------------------
--- Update
-
 function Tetris:Update()
+    if flash then
+        flash.ticks = flash.ticks - 1
+        if flash.ticks <= 0 then flash = nil end
+    end
     if gameOver or paused then return end
-
     dropTimer = dropTimer + 1
-
-    local grounded = not isValid(curPiece, 1, 0)
-
-    if grounded then
+    if not isValid(curPiece, 1, 0) then
         lockTimer = lockTimer + 1
-        if lockTimer >= lockDelay then
-            lockPiece()
-            lockTimer = 0
-        end
-    else
-        lockTimer = 0
-        if dropTimer >= dropInterval then
-            curPiece.row = curPiece.row + 1
-            dropTimer = 0
-        end
+        if lockTimer >= LOCK_DELAY then lockPiece() end
+    elseif dropTimer >= dropInterval then
+        curPiece.row = curPiece.row + 1
+        dropTimer, lockTimer = 0, 0
     end
 end
 
 ---------------------------------------------------------------------------
 -- Draw
 
-function Tetris:Draw()
-    if not _video or not _theme then return end
-
-    local sw = _video.Width
-    local sh = _video.Height
-
-    -- Background
-    _video:FillRect(vec2(0, BD.CONTENT_Y), vec2(sw-1, sh-1), _theme.bg)
-
-    -- High Scores (left side)
-    tp(HX, BY, "TOP 10", _theme.success)
-    local hy = BY + 12
-    for i = 1, math.min(10, #highScores) do
-        local hs = highScores[i]
-        local rank = tostring(i) .. "."
-        local scoreText = string.format("%06d", hs.score)
-        local color = _theme.text
-        
-        -- Highlight current score if it's in the top 10
-        if hs.score == score and not gameOver then
-            color = _theme.success
-        end
-        
-        tp(HX, hy, rank, _theme.dim)
-        tp(HX + 18, hy, scoreText, color)
-        hy = hy + 8
+local function drawPreview(piece, y, col)
+    if not piece then return end
+    for _, off in ipairs(PIECES[piece.type][1]) do
+        drawSmallBlock(SX + off[2] * 6, y + off[1] * 6, col)
     end
-    
-    -- Board border
-    _video:DrawRect(
-        vec2(BX-1, BY-1),
-        vec2(BX + BOARD_W*BLOCK, BY + BOARD_H*BLOCK),
-        _theme.dim)
+end
 
-    -- Board grid (subtle)
+function Tetris:Draw()
+    _video:FillRect(vec2(0, BD.CONTENT_Y), vec2(BD.SW - 1, BD.SH - 1), _theme.bg)
+
+    -- Left: best scores and controls
+    tp(HX, BY, "BEST", _theme.success)
+    for i, hs in ipairs(SaveSystem:GetScores("tetris")) do
+        if i > 8 then break end
+        local mine = gameOver and i == rank
+        tp(HX, BY + 2 + i * 8, string.format("%d. %06d  L%s", i, hs.score, tostring(hs.level or "?")),
+            mine and _theme.success or _theme.text)
+    end
+    local help = { "Arrows  move, rotate", "Space   drop", "Z       rotate left", "C       hold", "P       pause", "Esc     exit" }
+    for i, ln in ipairs(help) do tp(HX, BY + 84 + i * 8, ln, _theme.dim) end
+
+    -- Board
+    _video:DrawRect(vec2(BX - 2, BY - 2), vec2(BX + BOARD_W * BLOCK, BY + BOARD_H * BLOCK), _theme.dim)
+    _video:FillRect(vec2(BX - 1, BY - 1), vec2(BX + BOARD_W * BLOCK - 1, BY + BOARD_H * BLOCK - 1), _theme.topbar)
     for r = 1, BOARD_H do
         for c = 1, BOARD_W do
             local val = board[r][c]
-            if val ~= 0 then
-                drawBlock(r, c, COLORS[val])
-                -- Highlight edge
-                local px = BX + (c-1)*BLOCK
-                local py = BY + (r-1)*BLOCK
-                _video:DrawLine(vec2(px, py), vec2(px+BLOCK-2, py), Color(255,255,255))
-            else
-                -- Empty cell background
-                local px = BX + (c-1)*BLOCK
-                local py = BY + (r-1)*BLOCK
-                _video:FillRect(vec2(px, py), vec2(px+BLOCK-2, py+BLOCK-2), Color(18,18,32))
-            end
+            if val ~= 0 then drawBlock(r, c, gameOver and _theme.dim or COLORS[val]) end
         end
     end
 
-    -- Ghost piece
     if not gameOver and not paused then
-        local ghostDr = getGhostRow()
-        if ghostDr > 0 then
-            local ghost = {type=curPiece.type, rot=curPiece.rot,
-                           row=curPiece.row+ghostDr, col=curPiece.col}
-            for _, cell in ipairs(getCells(ghost)) do
-                if cell.r >= 1 and cell.r <= BOARD_H then
-                    local px = BX + (cell.c-1)*BLOCK
-                    local py = BY + (cell.r-1)*BLOCK
-                    _video:DrawRect(vec2(px,py), vec2(px+BLOCK-2,py+BLOCK-2), _theme.dim)
-                end
-            end
-        end
-    end
-
-    -- Current piece
-    if not gameOver then
-        local col = COLORS[PIECES[curPiece.type].color]
+        local ghost = getGhostRow()
         for _, cell in ipairs(getCells(curPiece)) do
-            if cell.r >= 1 then
-                drawBlock(cell.r, cell.c, col)
-                local px = BX + (cell.c-1)*BLOCK
-                local py = BY + (cell.r-1)*BLOCK
-                _video:DrawLine(vec2(px,py), vec2(px+BLOCK-2,py), Color(255,255,255))
-            end
+            local px, py = BX + (cell.c - 1) * BLOCK, BY + (cell.r + ghost - 1) * BLOCK
+            if ghost > 0 then _video:DrawRect(vec2(px, py), vec2(px + BLOCK - 2, py + BLOCK - 2), _theme.dim) end
+        end
+        for _, cell in ipairs(getCells(curPiece)) do
+            if cell.r >= 1 then drawBlock(cell.r, cell.c, COLORS[PIECES[curPiece.type].color]) end
+        end
+    end
+    if flash then
+        for _, r in ipairs(flash.rows) do
+            local y = BY + (r - 1) * BLOCK
+            _video:FillRect(vec2(BX, y), vec2(BX + BOARD_W * BLOCK - 2, y + BLOCK - 2), _theme.text)
         end
     end
 
-    -- ── Sidebar ──────────────────────────────────────────────────────────
-
-    local ty = BY  -- current sidebar Y
-
-    -- Score
-    tp(SX, ty, "SCORE", _theme.dim)
-    tp(SX, ty+8, tostring(score), _theme.text)
-    ty = ty + 20
-
-    -- Lines
-    tp(SX, ty, "LINES", _theme.dim)
-    tp(SX, ty+8, tostring(lines), _theme.text)
-    ty = ty + 20
-
-    -- Level
-    tp(SX, ty, "LEVEL", _theme.dim)
-    tp(SX, ty+8, tostring(level), _theme.text)
-    ty = ty + 24
-
-    -- Next piece preview
-    tp(SX, ty, "NEXT", _theme.dim)
-    ty = ty + 10
-    if nextPiece then
-        local t   = PIECES[nextPiece.type]
-        local rot = t[1]
-        local col = COLORS[t.color]
-        for _, off in ipairs(rot) do
-            drawSmallBlock(SX + off[2]*6, ty + off[1]*6, col)
-        end
+    -- Right: score, next and held pieces
+    local function stat(y, label, value)
+        tp(SX, y, label, _theme.dim)
+        tp(SX, y + 8, tostring(value), _theme.text)
     end
-    ty = ty + 36
-
-    -- Hold piece
-    tp(SX, ty, "HOLD", _theme.dim)
-    ty = ty + 10
+    stat(BY, "SCORE", score)
+    stat(BY + 20, "LINES", lines)
+    stat(BY + 40, "LEVEL", level)
+    tp(SX, BY + 62, "NEXT", _theme.dim)
+    drawPreview(nextPiece, BY + 72, COLORS[PIECES[nextPiece.type].color])
+    tp(SX, BY + 98, "HOLD", _theme.dim)
     if holdPiece then
-        local t   = PIECES[holdPiece.type]
-        local rot = t[1]
-        local col = canHold and COLORS[t.color] or _theme.dim
-        for _, off in ipairs(rot) do
-            drawSmallBlock(SX + off[2]*6, ty + off[1]*6, col)
-        end
+        drawPreview(holdPiece, BY + 108, canHold and COLORS[PIECES[holdPiece.type].color] or _theme.dim)
     end
-    ty = ty + 36
 
-    -- Controls hint
-    tp(SX, ty,    "CTRL", _theme.dim)
-    tp(SX, ty+8,  "<=  move", _theme.dim)
-    tp(SX, ty+16, "^  rotate", _theme.dim)
-    tp(SX, ty+24, "v  drop", _theme.dim)
-    tp(SX, ty+32, "SPC hard", _theme.dim)
-    tp(SX, ty+40, "C  hold", _theme.dim)
-    tp(SX, ty+48, "P  pause", _theme.dim)
-
-    -- Game over overlay
     if gameOver then
-        -- Save high score only once when game ends
-        if score > 0 and not scoreSaved then
-            addHighScore(score)
-            scoreSaved = true
-        end
-        
-        local ox = BX + 2
-        local oy = BY + math.floor(BOARD_H*BLOCK/2) - 16
-        _video:FillRect(vec2(ox-2, oy-2), vec2(ox + 64, oy+24), Color(8,8,18))
-        _video:DrawRect(vec2(ox-2, oy-2), vec2(ox + 64, oy+24), _theme.error)
-        tp(ox, oy,    "GAME OVER", _theme.error)
-        tp(ox, oy+10, "any key...", _theme.dim)
-    end
-
-    -- Paused overlay
-    if paused then
-        local ox = BX + 8
-        local oy = BY + math.floor(BOARD_H*BLOCK/2) - 6
-        _video:FillRect(vec2(ox-2, oy-2), vec2(ox + 52, oy+14), Color(8,8,18))
-        _video:DrawRect(vec2(ox-2, oy-2), vec2(ox + 52, oy+14), _theme.prompt)
-        tp(ox, oy, "  PAUSED", _theme.prompt)
+        Utils:DrawDialog(_video, _font, _theme, "GAME OVER",
+            { "Score " .. score, rank and "Number " .. rank .. " of your best" or "", "Enter to play again" }, _theme.error)
+    elseif paused then
+        Utils:DrawDialog(_video, _font, _theme, "PAUSED", { "P to continue" })
     end
 end
 

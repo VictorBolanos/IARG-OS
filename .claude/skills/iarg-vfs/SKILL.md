@@ -1,58 +1,61 @@
 ---
 name: iarg-vfs
-description: IARG-OS virtual file system and persistence - VFS node structure and API, node types, the 80-node limit, SaveSystem and the FlashMemory save format (version, config, vfs, highScores), when to save, versioning/migration, and the text file formats stored in the VFS (ai.cfg, __aichat_session__, RetroMixer .wavy clips, .cfg/.txt). Use when touching files, folders, saving/loading, high scores, OS config or any data that must survive a reboot.
+description: IARG-OS virtual file system and persistence - VFS node structure and API (Resolve, ResolveNew, Write, Move, Copy, Delete), node types, the 160-node limit, name rules, SaveSystem and the FlashMemory save format (version, config, vfs, highScores, scores), flash lock, when to save, compatibility with old saves, OSConfig keys, and the text file formats stored in the VFS (ai.cfg, __aichat_session__, RetroMixer .wavy clips, .sh scripts). Use when touching files, folders, saving/loading, scores, OS config or any data that must survive a reboot.
 ---
 
 # VFS y guardado
 
 ## Nodos (`Scripts/Core/VFS.lua`)
 ```lua
-{ id=n, name="notes.txt", type=BD.NT_TXT, parent=<nodo|nil>, children={}, data="texto", posX=0, posY=0 }
+{ id=n, name="notes.txt", type=BD.NT_TXT, parent=<nodo|nil>, children={}, data="texto" }
 ```
-- Tipos (`BD`): `NT_FOLDER` = `"folder"`, `NT_TXT` = `"txt"`, `NT_CFG` = `"cfg"` (lo crea `touch x.cfg`; TextPad lo edita igual), `NT_APP` = `"app"` (sin uso).
-- **`data` es siempre un string** (o `nil` en carpetas). Cualquier dato estructurado se guarda como texto y se parsea a mano.
-- La raíz se llama `"root"`; el CLI la enseña como `~`. `posX`/`posY` son restos de un escritorio gráfico: no se guardan.
-- Límite: `BD.VFS_MAX_NODES` = 80 nodos, raíz incluida. `CreateFile` devuelve `nil` al llegar.
+- Tipos (`BD`): `NT_FOLDER` = `"folder"`, `NT_TXT` = `"txt"`, `NT_CFG` = `"cfg"`. `VFS:TypeFor(nombre)` elige el del archivo.
+- **`data` es siempre un string** (`nil` en carpetas).
+- La raíz se llama `"root"` y se enseña como `~`.
+- Límites: `BD.VFS_MAX_NODES` = 160 nodos con la raíz, `BD.VFS_MAX_NAME` = 32 caracteres por nombre, `BD.TP_MAX_CHARS` = 8000 por archivo en TextPad.
+- Los nombres que empiezan por `__` son internos: ocultos y no accesibles por ruta.
 
 | API | Qué hace |
 |---|---|
-| `VFS:Init()` | Vacía el árbol y crea la raíz. |
-| `GetRoot()`, `GetById(id)`, `GetChildren(n)` | Acceso. |
-| `CreateFile(parent, name, type, data)` / `CreateFolder(parent, name)` | **No comprueban nombres repetidos**: hazlo tú con `FindChild`. |
-| `Delete(node)` | Borra recursivamente. |
-| `Rename(node, name)` | Solo cambia el nombre. |
-| `FindChild(folder, name)` | Busca por nombre exacto en una carpeta. |
-| `GetPath(node)` | `"root/docs/a.txt"`. |
-| `FindByType(type, start)`, `CountNodes()` | Utilidades. |
-| `Serialize()` / `Deserialize(list)` | Lista plana `{id, name, type, pid, data}` (`pid=0` es la raíz). |
-| `Move(node, newParent, newName)` | Devuelve `true` o `false, err`. Rechaza mover la raíz, un destino que no es carpeta, meter una carpeta en sí misma o en un descendiente, y un nombre ya usado. |
-| `IsHidden(node)` | `true` si el nombre empieza por `__` (`ls` no los enseña). |
+| `Resolve(path, cwd)` | Nodo de una ruta (`..`, `~`, `/`), o `nil, error`. |
+| `ResolveNew(path, cwd)` | Carpeta y nombre para algo que se va a crear, o `nil, error`. |
+| `Write(path, cwd, text, append)` | Crea o sobrescribe un archivo. Devuelve el nodo o `nil, error`. |
+| `CreateFile(parent, name, type, data)`, `CreateFolder(parent, name)` | Devuelven el nodo o `nil, error` (nombre repetido, límite de nodos). |
+| `Move(node, folder, name)`, `Copy(node, folder, name)`, `Delete(node)` | Rechazan meter una carpeta dentro de sí misma y pisar un nombre. |
+| `FindChild(folder, name)`, `GetChildren(folder)`, `Walk(node, fn)` | Recorrer. |
+| `ValidName(name)`, `IsHidden(node)`, `IsInside(node, folder)` | Comprobaciones. |
+| `Exists(node)` | `false` si el nodo (o su carpeta) se borró: compruébalo si guardas un nodo entre ticks. |
+| `DisplayPath(node)`, `CountNodes(node)`, `SizeOf(node)` | `~/docs/a.txt`, número de nodos, bytes. |
+| `Serialize()` / `Deserialize(list)` | Lista plana `{id, name, type, pid, data}`. |
 
-No existe `VFS:Open`.
+En un comando, usa `ctx:Node(path)` y `ctx:Text(i)`, que ya enseñan el error (skill `iarg-apps`).
 
 ## Formato de la FlashMemory (`Scripts/Core/SaveSystem.lua`)
 ```lua
-{ version = BD.SAVE_VERSION,              -- ahora 2
-  config  = { username="user", theme=0 },  -- OSConfig
+{ version = BD.SAVE_VERSION,          -- 2
+  config  = {...},                    -- OSConfig, solo string/number/bool
   vfs     = VFS:Serialize(),
-  highScores = {...} }                     -- Tetris, vía SaveSystem
+  highScores = {...},                 -- Tetris (su sitio de siempre)
+  scores  = { snake = {...}, ... } }  -- los demás juegos
 ```
-- **Arranque** (`initOS`): si `flash.Usage == 0`, VFS vacío; si no, `SaveSystem:Load()`. Si `version` no coincide, **se tira todo** y se empieza de cero.
-- **Guardar:** `SaveSystem:Save(OSConfig)` reescribe la Flash entera. Llámalo tras cada cambio que deba sobrevivir (los comandos del CLI ya lo hacen). `config` se filtra a valores simples: la Flash solo admite tablas planas.
-- **Récords:** `SaveSystem` guarda una copia en memoria (`_highScores`) que rellena `Load` y que `Save` escribe siempre, así que guardar archivos ya no los borra. `SaveHighScores(t)` actualiza la copia y guarda; `LoadHighScores()` la devuelve.
-- **Campos nuevos** (preferencias, datos de otra app): sigue el patrón de `highScores` (copia en memoria que `Save` siempre escribe). **Subir `SAVE_VERSION` borra los datos del usuario**: antes, escribe una migración (`if data.version == 2 then ... end`) y pregunta al usuario.
-- **Tamaño:** la Flash es de 4, 32 o 256 KB según el módulo (`flash.Size`, `flash.Usage`). TextPad limita a `BD.TP_MAX_CHARS` = 2000 caracteres por archivo, la sesión de la IA se recorta a 20 mensajes y los clips `.wavy` no tienen límite. Antes de añadir datos grandes, piensa en el peor caso y comprueba el resultado de `Save` (devuelve `false` si falla).
+- **Guardar:** `SaveSystem:Save(OSConfig)` reescribe la Flash entera. Devuelve `false` si no se pudo; el motivo, en `SaveSystem:LastError()`. **Enseña ese error**: en un comando lo hace `ctx:Save()`.
+- **Cargar:** se acepta cualquier versión que tenga lista de archivos; lo que falte sale de `DEFAULT_CONFIG` (`IARG-OS.lua`).
+- **Bloqueo:** si la Flash tiene datos que no se pueden leer, no se escribe nada (`IsLocked()`) hasta que el usuario escriba `format confirm`. No quites esa protección: evita perder sus datos.
+- **Récords:** `SaveSystem:AddScore(juego, puntos, extra)` ordena, recorta a 10, guarda y devuelve la posición. `SaveSystem:GetScores(juego)` da la lista. Un juego nuevo no necesita nada más.
+- **Preferencias:** añade la clave a `DEFAULT_CONFIG`, aplícala en `applyConfig` y cámbiala con un comando que llame a `ctx:Save()`. Claves actuales: tabla «Claves de OSConfig» de `docs/graph/GRAPH.md`. Solo valores simples: una lista va como texto (así se guardan los `aliases`).
+- **Tamaño:** la Flash es de 4, 32 o 256 KB según el módulo; `df` enseña lo ocupado.
+- No cambies el significado de un campo guardado sin convertir los datos antiguos: el usuario ya tiene partidas y archivos.
 
 ## Archivos con formato
 | Archivo | Dónde | Formato |
 |---|---|---|
-| `ai.cfg` | raíz | Líneas `clave=valor`: `apikey`, `model`, `url`, `system`. Lo lee `AIChat` al abrirse. **Contiene un secreto**: no lo muestres en logs ni lo copies al repo. |
-| `__aichat_session__` | raíz | Una línea por mensaje: `rol|contenido`, con `|` escapado como `||` y `\n` como `\\n`. Oculto en `ls`; se guarda en la Flash tras cada respuesta. |
-| `*.wavy` | raíz | Clip de RetroMixer: texto tipo Lua (`totalColumns = N`, `bpm = N`, `grid[c][col] = { active=…, note="C4", mode=…, duration=… }`), parseado línea a línea por `parseClip` (no hay `load()` en el juego). |
-| `*.txt`, `*.cfg` | cualquiera | Texto libre (TextPad). |
+| `ai.cfg` | raíz | Líneas `clave=valor`: `apikey`, `model`, `url`, `system`. **Contiene un secreto**: ni en logs ni en el repo. |
+| `__aichat_session__` | raíz | Un mensaje por línea, `rol|contenido`, con `\` como `\\` y el salto como `\n`. |
+| `*.wavy` | cualquiera | Clip de RetroMixer: `wavy 2`, `bpm N`, `length N` y una línea por canal, `ch1 lead C4 - E4:3` (nota[:modo], `-` vacío, `ch2!` silenciado). También abre los del formato antiguo (`totalColumns = N`, `grid[c][col] = {`) y los guarda en el nuevo. |
+| `*.sh` | cualquiera | Un comando por línea; se ejecuta con `sh`. `~/autorun.sh` se ejecuta al arrancar. |
+| `*.txt`, `*.cfg` | cualquiera | Texto libre. |
 
-Los archivos de sistema empiezan por `__`: `ls` no los enseña, pero ocupan nodo.
-
-## Probar in-game
-- `mkdir test`, `touch test/a.txt`… y luego guardar y volver a sacar el gadget (o reiniciar el CPU) para ver que todo sigue ahí.
-- Para empezar de cero, el usuario puede borrar la FlashMemory en el juego, o puedes añadir un comando `format` que llame a `VFS:Init()` y `SaveSystem:Save(OSConfig)` (pidiendo confirmación).
+## Probar
+- `python tools/test/run.py` cubre guardado antiguo, Flash ilegible y disco lleno.
+- In-game: `mkdir test`, `echo hola > test/a.txt`, `reboot`, `cat test/a.txt`.
+- `format confirm` lo borra todo: avisa al usuario antes de proponérselo.

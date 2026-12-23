@@ -32,7 +32,7 @@ Formato `.spr`: bloque `palette:` con `clave = #rrggbb` (una letra por color, `.
 | Hoja | Celda | Contenido |
 |---|---|---|
 | `Fonts/fontPrincipal.png` | 5×8 | Fuente de todo el SO, glifos de ~4×7 en gris claro `#dcdcdc` con borde `#3e3546` (se tiñe con el color del tema). Celda = `byte % 32`, `floor(byte / 32)`: filas 1–3 son ASCII 32–126. Extras: **ñ (31,3) = byte 127, Ñ (0,4) = 128, ¿ (1,4) = 129, ¡ (3,4) = 130**. La celda (2,4) tiene otro glifo, sin uso (`DrawText` y `GetSpriteCoords` comparten el mapa). Libre desde la fila 4, col 4. |
-| `Fonts/fontLight.png` | 5×8 | La misma fuente sin borde. Sin uso. Si añades un glifo, hazlo en **las dos**. |
+| `Fonts/fontLight.png` | 5×8 | La misma fuente sin borde: tema claro y texto oscuro sobre fondo vivo (`plain` en `Utils:DrawText`). Si añades un glifo, hazlo en **las dos**. |
 | `System/sprOsLogoSmall.png` | 24×10 | Logo "IARg" (I cian `#8ff8e2`, A roja `#ea4f36`, "Rg" gris `#c7dcd0`), en (0,0). `Topbar` lo pinta con `DrawCustomSprite` a 24×12. |
 | `System/sprSystem.png` | 9×9 | (0,0) reloj (se tiñe con `tbclock`), (0,1) carpeta naranja, (1,1) archivo de texto. Pensada para más iconos del sistema (apps, tipos de archivo): siguiente libre (2,1) y la fila 2. |
 | `Games/sprChess.png` | 16×16 | Fila 0, cols 0–5: peón, caballo, alfil, torre, reina, rey, en blanco y grises; Chess los tiñe según el bando. Resto libre. |

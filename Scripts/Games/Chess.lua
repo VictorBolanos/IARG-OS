@@ -1,1270 +1,656 @@
 ---------------------------------------------------------------------------
--- Chess.lua -- Classic Chess for IARG-OS
--- Launch with: game chess
--- Controls: Click to select/move, 1-3 for difficulty, N for new game, Esc to exit
+-- Chess.lua -- Chess against the computer (game chess)
+--   Mouse or arrows + Enter: pick a piece, then its target
+--   1-3 level   N new game   U take back   Esc exit (the game is kept)
+-- You play white. Beating a level opens the next one; you have three lives.
+--
+-- Board: B[square] with square = row * 10 + column, rows 2 (rank 8) to 9
+-- (rank 1) and columns 1 to 8. White pieces are positive, black negative,
+-- 0 is empty and OFF marks the border, so moves never need range checks.
 ---------------------------------------------------------------------------
 
--- BD, Utils are globals loaded by IARG-OS.lua
+-- BD, Utils, SoundSystem are globals loaded by IARG-OS.lua
 
--- Chess application table
-Chess = {
-    -- Application metadata
-    name = "Chess",
-    version = "1.0"
+Chess = { KeyRepeat = { LeftArrow = true, RightArrow = true, UpArrow = true, DownArrow = true } }
+
+local PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 1, 2, 3, 4, 5, 6   -- also the sprite order
+local WHITE, BLACK, OFF = 1, -1, 99
+local VALUE = { 100, 320, 330, 500, 900, 20000 }
+
+local STRAIGHT = { -10, 10, -1, 1 }
+local DIAGONAL = { -11, -9, 9, 11 }
+local ALL_DIRS = { -10, 10, -1, 1, -11, -9, 9, 11 }
+local JUMPS    = { -21, -19, -12, -8, 8, 12, 19, 21 }
+local DIRS     = { [BISHOP] = DIAGONAL, [ROOK] = STRAIGHT, [QUEEN] = ALL_DIRS, [KING] = ALL_DIRS, [KNIGHT] = JUMPS }
+
+local LEVELS = {
+    { name = "Easy",   depth = 1, noise = 90, quiet = false },
+    { name = "Medium", depth = 2, noise = 12, quiet = true },
+    { name = "Hard",   depth = 3, noise = 0,  quiet = true },
 }
+local NODES_PER_TICK = 120      -- the computer thinks in slices, not to freeze the screen
+local THINK_TICKS    = 20       -- minimum time before it answers
 
 ---------------------------------------------------------------------------
--- Board and piece constants
+-- Position
 
-local BOARD_SIZE = 8
-local CELL_SIZE = 16
-local BOARD_X = 123  -- Movido 15px más a la derecha
-local BOARD_Y = 28   -- Posicionado dentro del área de contenido (12 + espacio para UI) - 5px más arriba
+local B      = {}
+local turn   = WHITE
+local castle = {}       -- rights still alive: [square of the rook] = true
+local ep     = 0        -- square behind a pawn that has just moved two
+local half   = 0        -- half moves since the last capture or pawn move
+local king   = {}       -- [side] = square
+local score  = 0        -- material and placement, positive is good for white
 
--- Piece types
-local EMPTY = 0
-local PAWN = 1
-local KNIGHT = 2
-local BISHOP = 3
-local ROOK = 4
-local QUEEN = 5
-local KING = 6
-
--- Colors
-local WHITE = 1
-local BLACK = 2
-
--- Chess piece spritesheet indices (sprChess.png)
--- Columns: 0-5 all pieces (white sprites only)
--- Order: Pawn, Knight, Bishop, Rook, Queen, King
--- Color is applied dynamically based on piece color
-local PIECE_SPRITES = {
-    [BLACK] = {
-        [PAWN] = 0, [KNIGHT] = 1, [BISHOP] = 2, 
-        [ROOK] = 3, [QUEEN] = 4, [KING] = 5
-    },
-    [WHITE] = {
-        [PAWN] = 0, [KNIGHT] = 1, [BISHOP] = 2, 
-        [ROOK] = 3, [QUEEN] = 4, [KING] = 5
-    }
-}
-
----------------------------------------------------------------------------
--- Game state
-
-local _video = nil
-local _font = nil
-local _theme = nil
-local _onClose = nil
-local _pieceSprites = nil -- sprChess.png
-
-local board = {} -- 8x8 board: {color, type}
-local currentTurn = WHITE
-local selectedPiece = nil -- {row, col}
-local cursorPos = {row = 4, col = 4} -- Cursor para teclado
-local validMoves = {}
-local gameOver = false
-local winner = nil
-local difficulty = 2 -- 1=Easy, 2=Medium, 3=Hard
-local currentLevel = 1 -- Current level (1-3)
-local moveHistory = {}
-local inCheck = {white = false, black = false}
-local lastMove = nil -- {from, to}
-local capturedPieces = {white = {}, black = {}} -- Captured pieces display
-local playerPieceColor = Color(255, 255, 255) -- Random color for player pieces
-local exitConfirmMode = false -- Confirmation mode for ESC
-local gameOverPopup = false -- Game over popup mode
-local popupMessage = "" -- Message to display in popup
-local popupType = "" -- Type of popup: "next_level", "game_completed", "new_game"
-local lives = 3 -- Player lives (3 lives to complete all levels)
-
----------------------------------------------------------------------------
--- Random color generation
-
-local function generateRandomPlayerColor()
-    local colors = {
-        Color(255, 255, 255), -- White
-        Color(255, 200, 200), -- Light red
-        Color(200, 255, 200), -- Light green
-        Color(200, 200, 255), -- Light blue
-        Color(255, 255, 200), -- Light yellow
-        Color(255, 200, 255), -- Light magenta
-        Color(200, 255, 255), -- Light cyan
-    }
-    return colors[math.random(#colors)]
-end
-
-local function getComplementaryColor(baseColor)
-    -- Generate complementary color from theme text color
-    local themeColor = _theme.text or Color(255, 255, 255)
-    
-    -- Calculate complementary color (invert RGB values)
-    local r = 255 - themeColor.r
-    local g = 255 - themeColor.g
-    local b = 255 - themeColor.b
-    
-    -- Ensure the color is visible (not too dark)
-    if r < 50 and g < 50 and b < 50 then
-        r, g, b = 200, 200, 200 -- Make it light gray if too dark
-    end
-    
-    return Color(r, g, b)
-end
-
-local function getThemeColor(colorName)
-    -- Safe theme color getter with fallbacks
-    if colorName == "error" then
-        return _theme.error or Color(255, 100, 100)
-    elseif colorName == "success" then
-        return _theme.success or Color(100, 255, 100)
-    elseif colorName == "dim" then
-        return _theme.dim or Color(150, 150, 150)
-    elseif colorName == "prompt" then
-        return _theme.prompt or Color(100, 180, 255)
-    else
-        return _theme.text or Color(255, 255, 255)
-    end
-end
-
-local function advanceToNextLevel()
-    if currentLevel < 3 then
-        currentLevel = currentLevel + 1
-        difficulty = currentLevel -- Set difficulty to match level
-        exitConfirmMode = false -- Reset confirmation mode
-        gameOverPopup = false -- Reset game over popup mode
-        popupMessage = "" -- Reset popup message
-        popupType = "" -- Reset popup type
-        Chess.initializeBoard()
-        playerPieceColor = generateRandomPlayerColor()
-        currentTurn = WHITE
-        selectedPiece = nil
-        cursorPos = {row = 4, col = 4}
-        validMoves = {}
-        gameOver = false
-        winner = nil
-        moveHistory = {}
-        lastMove = nil
-        inCheck = {white = false, black = false}
-        capturedPieces = {white = {}, black = {}}
-        return true -- Advanced to next level
-    else
-        -- Game completed all levels
-        return false -- No more levels
-    end
-end
-
-local function drawExitConfirmation()
-    -- Draw confirmation dialog
-    local dialogWidth = 200
-    local dialogHeight = 60
-    local dialogX = (336 - dialogWidth) / 2 -- Center horizontally
-    local dialogY = (224 - dialogHeight) / 2 -- Center vertically
-    
-    -- Draw dialog background with safe colors
-    local bgColor = _theme.bg or Color(50, 50, 50)
-    local borderColor = _theme.text or Color(255, 255, 255)
-    local errorColor = _theme.error or Color(255, 100, 100)
-    local dimColor = _theme.dim or Color(150, 150, 150)
-    
-    _video:FillRect(vec2(dialogX, dialogY), vec2(dialogX + dialogWidth, dialogY + dialogHeight), bgColor)
-    _video:DrawRect(vec2(dialogX, dialogY), vec2(dialogX + dialogWidth, dialogY + dialogHeight), borderColor)
-    
-    -- Draw dialog text with safe color fallbacks
-    local title = "EXIT GAME?"
-    local message = "Enter: Confirm  Esc: Cancel"
-    
-    -- Use safe text drawing function
-    if _font and _video then
-        -- Title
-        local titleX = dialogX + (dialogWidth - #title * 4) / 2
-        for i = 1, #title do
-            local ch = title:sub(i, i)
-            _video:DrawSprite(vec2(titleX + (i-1)*4, dialogY + 15), _font,
-                ch:byte()%32, math.floor(ch:byte()/32), errorColor, color.clear)
-        end
-        
-        -- Message
-        local messageX = dialogX + (dialogWidth - #message * 4) / 2
-        for i = 1, #message do
-            local ch = message:sub(i, i)
-            _video:DrawSprite(vec2(messageX + (i-1)*4, dialogY + 35), _font,
-                ch:byte()%32, math.floor(ch:byte()/32), dimColor, color.clear)
-        end
-    end
-end
-
-local function drawGameOverPopup()
-    -- Draw game over popup dialog
-    local dialogWidth = 220
-    local dialogHeight = 80
-    local dialogX = (336 - dialogWidth) / 2 -- Center horizontally
-    local dialogY = (224 - dialogHeight) / 2 -- Center vertically
-    
-    -- Draw dialog background with safe colors
-    local bgColor = _theme.bg or Color(50, 50, 50)
-    local borderColor = _theme.text or Color(255, 255, 255)
-    local successColor = _theme.success or Color(100, 255, 100)
-    local dimColor = _theme.dim or Color(150, 150, 150)
-    
-    _video:FillRect(vec2(dialogX, dialogY), vec2(dialogX + dialogWidth, dialogY + dialogHeight), bgColor)
-    _video:DrawRect(vec2(dialogX, dialogY), vec2(dialogX + dialogWidth, dialogY + dialogHeight), borderColor)
-    
-    -- Draw dialog text with safe color fallbacks
-    if _font and _video then
-        -- Title (message)
-        local titleX = dialogX + (dialogWidth - #popupMessage * 4) / 2
-        for i = 1, #popupMessage do
-            local ch = popupMessage:sub(i, i)
-            _video:DrawSprite(vec2(titleX + (i-1)*4, dialogY + 20), _font,
-                ch:byte()%32, math.floor(ch:byte()/32), successColor, color.clear)
-        end
-        
-        -- Add instruction text based on popup type
-        local instruction = ""
-        if popupType == "next_level" then
-            instruction = "Press Enter to Next Level"
-        elseif popupType == "lose_life" then
-            instruction = "Press Enter to Retry"
-        elseif popupType == "final_game_over" then
-            instruction = "Press Enter to Exit"
-        elseif popupType == "game_completed" then
-            instruction = "Press Enter to New Game"
-        end
-        
-        if instruction ~= "" then
-            local instructionX = dialogX + (dialogWidth - #instruction * 4) / 2
-            for i = 1, #instruction do
-                local ch = instruction:sub(i, i)
-                _video:DrawSprite(vec2(instructionX + (i-1)*4, dialogY + 35), _font,
-                    ch:byte()%32, math.floor(ch:byte()/32), dimColor, color.clear)
-            end
-        end
-    end
-end
-
----------------------------------------------------------------------------
--- Board initialization
-
-function Chess.initializeBoard()
-    -- Clear board
-    for row = 1, BOARD_SIZE do
-        board[row] = {}
-        for col = 1, BOARD_SIZE do
-            board[row][col] = {color = EMPTY, type = EMPTY}
-        end
-    end
-    
-    -- Place pawns (Player at bottom, AI at top)
-    for col = 1, BOARD_SIZE do
-        board[7][col] = {color = WHITE, type = PAWN}  -- Player pawns at row 7
-        board[2][col] = {color = BLACK, type = PAWN}  -- AI pawns at row 2
-    end
-    
-    -- Place pieces
-    -- Player back rank (bottom)
-    board[8][1] = {color = WHITE, type = ROOK}
-    board[8][2] = {color = WHITE, type = KNIGHT}
-    board[8][3] = {color = WHITE, type = BISHOP}
-    board[8][4] = {color = WHITE, type = QUEEN}
-    board[8][5] = {color = WHITE, type = KING}
-    board[8][6] = {color = WHITE, type = BISHOP}
-    board[8][7] = {color = WHITE, type = KNIGHT}
-    board[8][8] = {color = WHITE, type = ROOK}
-    
-    -- AI back rank (top)
-    board[1][1] = {color = BLACK, type = ROOK}
-    board[1][2] = {color = BLACK, type = KNIGHT}
-    board[1][3] = {color = BLACK, type = BISHOP}
-    board[1][4] = {color = BLACK, type = QUEEN}
-    board[1][5] = {color = BLACK, type = KING}
-    board[1][6] = {color = BLACK, type = BISHOP}
-    board[1][7] = {color = BLACK, type = KNIGHT}
-    board[1][8] = {color = BLACK, type = ROOK}
-end
-
--- Also keep local reference for internal use
-local initializeBoard = Chess.initializeBoard
-
----------------------------------------------------------------------------
--- Utility functions
-
-local function tp(x, y, txt, col)
-    if not _font or not _video then return end
-    for i = 1, #txt do
-        local ch = txt:sub(i, i)
-        _video:DrawSprite(vec2(x+(i-1)*4, y), _font, -- Use 4px width (standard)
-            ch:byte()%32, math.floor(ch:byte()/32), col, color.clear)
-    end
-end
-
-local function isValidSquare(row, col)
-    return row >= 1 and row <= BOARD_SIZE and col >= 1 and col <= BOARD_SIZE
-end
-
-local function getPiece(row, col)
-    if not isValidSquare(row, col) then return nil end
-    return board[row][col]
-end
-
-local function isPieceOwnedByCurrentPlayer(piece)
-    return piece and piece.color == currentTurn
-end
-
-local function isOpponentPiece(piece)
-    return piece and piece.color ~= currentTurn and piece.color ~= EMPTY
-end
-
----------------------------------------------------------------------------
--- Movement validation
-
-local function getPawnMoves(row, col, piece)
-    local moves = {}
-    -- Player (WHITE) is at bottom, moves UP (-1 direction)
-    -- AI (BLACK) is at top, moves DOWN (+1 direction)
-    local direction = piece.color == WHITE and -1 or 1
-    local startRow = piece.color == WHITE and 7 or 2
-    
-    -- Forward move
-    local newRow = row + direction
-    if isValidSquare(newRow, col) then
-        local target = getPiece(newRow, col)
-        if target.type == EMPTY then
-            table.insert(moves, {row = newRow, col = col})
-            
-            -- Double move from start
-            if row == startRow then
-                newRow = row + 2 * direction
-                if isValidSquare(newRow, col) then
-                    target = getPiece(newRow, col)
-                    if target.type == EMPTY then
-                        table.insert(moves, {row = newRow, col = col})
-                    end
-                end
-            end
-        end
-    end
-    
-    -- Captures
-    for dc = -1, 1, 2 do
-        newRow = row + direction
-        local newCol = col + dc
-        if isValidSquare(newRow, newCol) then
-            local target = getPiece(newRow, newCol)
-            if isOpponentPiece(target) then
-                table.insert(moves, {row = newRow, col = newCol})
-            end
-        end
-    end
-    
-    return moves
-end
-
-local function getKnightMoves(row, col, piece)
-    local moves = {}
-    local knightMoves = {
-        {-2, -1}, {-2, 1}, {-1, -2}, {-1, 2},
-        {1, -2}, {1, 2}, {2, -1}, {2, 1}
-    }
-    
-    for _, move in ipairs(knightMoves) do
-        local newRow = row + move[1]
-        local newCol = col + move[2]
-        if isValidSquare(newRow, newCol) then
-            local target = getPiece(newRow, newCol)
-            if target.type == EMPTY or isOpponentPiece(target) then
-                table.insert(moves, {row = newRow, col = newCol})
-            end
-        end
-    end
-    
-    return moves
-end
-
-local function getSlidingMoves(row, col, piece, directions)
-    local moves = {}
-    
-    for _, dir in ipairs(directions) do
-        local newRow = row + dir[1]
-        local newCol = col + dir[2]
-        
-        while isValidSquare(newRow, newCol) do
-            local target = getPiece(newRow, newCol)
-            if target.type == EMPTY then
-                table.insert(moves, {row = newRow, col = newCol})
-            elseif isOpponentPiece(target) then
-                table.insert(moves, {row = newRow, col = newCol})
-                break
+-- Placement bonus for white; black uses the mirrored square
+local PLACE = {}
+for piece = PAWN, KING do
+    PLACE[piece] = {}
+    for r = 2, 9 do
+        for c = 1, 8 do
+            local center = 7 - math.abs(c - 4.5) - math.abs(r - 5.5)   -- 0 in a corner, 6 in the middle
+            local bonus
+            if piece == PAWN then
+                bonus = (8 - r) * 6 + ((c == 4 or c == 5) and (r <= 6 and 14 or -8) or 0)
+            elseif piece == KING then
+                bonus = r == 9 and ((c <= 3 or c >= 7) and 25 or 0) or -20
+            elseif piece == ROOK then
+                bonus = r == 3 and 20 or (c == 4 or c == 5) and 6 or 0
+            elseif piece == QUEEN then
+                bonus = center * 2
             else
-                break
+                bonus = center * 7 - (r == 9 and 10 or 0)
             end
-            newRow = newRow + dir[1]
-            newCol = newCol + dir[2]
+            PLACE[piece][r * 10 + c] = VALUE[piece] + bonus
         end
     end
-    
-    return moves
 end
 
-local function getBishopMoves(row, col, piece)
-    local directions = {{-1, -1}, {-1, 1}, {1, -1}, {1, 1}}
-    return getSlidingMoves(row, col, piece, directions)
+local function worth(piece, sq)
+    if piece > 0 then return PLACE[piece][sq] end
+    return -PLACE[-piece][(11 - sq // 10) * 10 + sq % 10]
 end
 
-local function getRookMoves(row, col, piece)
-    local directions = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}
-    return getSlidingMoves(row, col, piece, directions)
+local function put(sq, piece)
+    local old = B[sq]
+    if old ~= 0 then score = score - worth(old, sq) end
+    B[sq] = piece
+    if piece ~= 0 then score = score + worth(piece, sq) end
 end
 
-local function getQueenMoves(row, col, piece)
-    local directions = {
-        {-1, -1}, {-1, 0}, {-1, 1},
-        {0, -1}, {0, 1},
-        {1, -1}, {1, 0}, {1, 1}
-    }
-    return getSlidingMoves(row, col, piece, directions)
-end
-
-local function getKingMoves(row, col, piece)
-    local moves = {}
-    
-    for dr = -1, 1 do
-        for dc = -1, 1 do
-            if not (dr == 0 and dc == 0) then
-                local newRow = row + dr
-                local newCol = col + dc
-                if isValidSquare(newRow, newCol) then
-                    local target = getPiece(newRow, newCol)
-                    if target.type == EMPTY or isOpponentPiece(target) then
-                        table.insert(moves, {row = newRow, col = newCol})
-                    end
-                end
-            end
-        end
+local function resetPosition()
+    for sq = 0, 119 do B[sq] = OFF end
+    for r = 2, 9 do
+        for c = 1, 8 do B[r * 10 + c] = 0 end
     end
-    
-    return moves
+    score = 0
+    local back = { ROOK, KNIGHT, BISHOP, QUEEN, KING, BISHOP, KNIGHT, ROOK }
+    for c = 1, 8 do
+        put(20 + c, -back[c])
+        put(30 + c, -PAWN)
+        put(80 + c, PAWN)
+        put(90 + c, back[c])
+    end
+    turn, ep, half = WHITE, 0, 0
+    castle = { [21] = true, [28] = true, [91] = true, [98] = true }
+    king = { [WHITE] = 95, [BLACK] = 25 }
 end
 
-local function getValidMoves(row, col)
-    local piece = getPiece(row, col)
-    if not piece or piece.type == EMPTY then return {} end
-    
-    if piece.type == PAWN then
-        return getPawnMoves(row, col, piece)
-    elseif piece.type == KNIGHT then
-        return getKnightMoves(row, col, piece)
-    elseif piece.type == BISHOP then
-        return getBishopMoves(row, col, piece)
-    elseif piece.type == ROOK then
-        return getRookMoves(row, col, piece)
-    elseif piece.type == QUEEN then
-        return getQueenMoves(row, col, piece)
-    elseif piece.type == KING then
-        return getKingMoves(row, col, piece)
+local function attacked(sq, by)
+    if B[sq + 9 * by] == by * PAWN or B[sq + 11 * by] == by * PAWN then return true end
+    for _, d in ipairs(JUMPS) do
+        if B[sq + d] == by * KNIGHT then return true end
     end
-    
-    return {}
-end
-
----------------------------------------------------------------------------
--- Check and checkmate detection
-
-local function findKing(color)
-    for row = 1, BOARD_SIZE do
-        for col = 1, BOARD_SIZE do
-            local piece = getPiece(row, col)
-            if piece.type == KING and piece.color == color then
-                return {row = row, col = col}
-            end
-        end
+    for i, d in ipairs(ALL_DIRS) do
+        local s = sq + d
+        if B[s] == by * KING then return true end
+        while B[s] == 0 do s = s + d end
+        local p = B[s] * by
+        if p == QUEEN or p == (i <= 4 and ROOK or BISHOP) then return true end
     end
-    return nil
-end
-
-local function isSquareUnderAttack(row, col, byColor)
-    -- Temporarily switch turn to see opponent's moves
-    local originalTurn = currentTurn
-    currentTurn = byColor
-    
-    for r = 1, BOARD_SIZE do
-        for c = 1, BOARD_SIZE do
-            local piece = getPiece(r, c)
-            if piece.color == byColor and piece.type ~= EMPTY then
-                local moves = getValidMoves(r, c)
-                for _, move in ipairs(moves) do
-                    if move.row == row and move.col == col then
-                        currentTurn = originalTurn
-                        return true
-                    end
-                end
-            end
-        end
-    end
-    
-    currentTurn = originalTurn
     return false
 end
 
-local function isInCheck(color)
-    local kingPos = findKing(color)
-    if not kingPos then return false end
-    
-    local opponentColor = color == WHITE and BLACK or WHITE
-    return isSquareUnderAttack(kingPos.row, kingPos.col, opponentColor)
-end
-
-local function wouldBeInCheck(fromRow, fromCol, toRow, toCol)
-    -- Get the color of the piece being moved
-    local movingPiece = board[fromRow][fromCol]
-    if not movingPiece then return false end
-    
-    -- Simulate move
-    local originalPiece = board[toRow][toCol]
-    board[toRow][toCol] = board[fromRow][fromCol]
-    board[fromRow][fromCol] = {color = EMPTY, type = EMPTY}
-    
-    local check = isInCheck(movingPiece.color)
-    
-    -- Restore board
-    board[fromRow][fromCol] = board[toRow][toCol]
-    board[toRow][toCol] = originalPiece
-    
-    return check
-end
-
-local function filterLegalMoves(moves, fromRow, fromCol)
-    local legalMoves = {}
-    for _, move in ipairs(moves) do
-        if not wouldBeInCheck(fromRow, fromCol, move.row, move.col) then
-            table.insert(legalMoves, move)
-        end
-    end
-    return legalMoves
-end
+local function inCheck(side) return attacked(king[side], -side) end
 
 ---------------------------------------------------------------------------
--- AI System
+-- Moves are { from, to, promotion or false, value of the captured piece }
 
-local function evaluateBoard()
-    local score = 0
-    local pieceValues = {
-        [PAWN] = 100, [KNIGHT] = 320, [BISHOP] = 330,
-        [ROOK] = 500, [QUEEN] = 900, [KING] = 20000
-    }
-    
-    for row = 1, BOARD_SIZE do
-        for col = 1, BOARD_SIZE do
-            local piece = getPiece(row, col)
-            if piece.type ~= EMPTY then
-                local value = pieceValues[piece.type]
-                if piece.color == BLACK then
-                    score = score - value
-                else
-                    score = score + value
-                end
-            end
+local function addPawn(list, from, to, gain)
+    if to < 30 or to >= 90 then
+        for piece = QUEEN, KNIGHT, -1 do
+            table.insert(list, { from, to, piece, gain + VALUE[piece] })
         end
-    end
-    
-    return score
-end
-
-local function makeAIMove()
-    local bestMove = nil
-    local bestScore = -math.huge
-    
-    -- Find all possible moves for AI
-    local allMoves = {}
-    for row = 1, BOARD_SIZE do
-        for col = 1, BOARD_SIZE do
-            local piece = getPiece(row, col)
-            if piece.color == currentTurn and piece.type ~= EMPTY then
-                local moves = getValidMoves(row, col)
-                local legalMoves = filterLegalMoves(moves, row, col)
-                for _, move in ipairs(legalMoves) do
-                    table.insert(allMoves, {
-                        from = {row = row, col = col},
-                        to = move,
-                        score = math.random(1000) -- For tie-breaking
-                    })
-                end
-            end
-        end
-    end
-    
-    if #allMoves == 0 then return false end
-    
-    if difficulty == 1 then
-        -- Easy: Random move with slight preference for captures
-        for _, move in ipairs(allMoves) do
-            local targetPiece = getPiece(move.to.row, move.to.col)
-            if targetPiece.type ~= EMPTY then
-                move.score = move.score + 500
-            end
-        end
-        table.sort(allMoves, function(a, b) return a.score > b.score end)
-        bestMove = allMoves[1]
-        
-    elseif difficulty == 2 then
-        -- Medium: Simple evaluation
-        for _, move in ipairs(allMoves) do
-            local targetPiece = getPiece(move.to.row, move.to.col)
-            local pieceValues = {
-                [PAWN] = 100, [KNIGHT] = 320, [BISHOP] = 330,
-                [ROOK] = 500, [QUEEN] = 900, [KING] = 20000
-            }
-            
-            move.score = evaluateBoard()
-            if targetPiece.type ~= EMPTY then
-                move.score = move.score + pieceValues[targetPiece.type]
-            end
-        end
-        table.sort(allMoves, function(a, b) return a.score > b.score end)
-        bestMove = allMoves[1]
-        
     else
-        -- Hard: Look ahead one move
-        for _, move in ipairs(allMoves) do
-            -- Simulate move
-            local originalPiece = board[move.to.row][move.to.col]
-            board[move.to.row][move.to.col] = board[move.from.row][move.from.col]
-            board[move.from.row][move.from.col] = {color = EMPTY, type = EMPTY}
-            
-            local opponentColor = currentTurn == WHITE and BLACK or WHITE
-            local inCheckAfter = isInCheck(opponentColor)
-            
-            move.score = evaluateBoard()
-            if inCheckAfter then
-                move.score = move.score + 1000
+        table.insert(list, { from, to, false, gain })
+    end
+end
+
+-- Moves of the side to play, without checking if its king is left in check
+local function generate(capturesOnly)
+    local list, side = {}, turn
+    for r = 20, 90, 10 do
+        for from = r + 1, r + 8 do
+            local piece = B[from] * side
+            if piece == PAWN then
+                local step = -10 * side
+                for d = -1, 1, 2 do
+                    local to = from + step + d
+                    local target = B[to]
+                    if target ~= OFF and target * side < 0 then addPawn(list, from, to, VALUE[-target * side])
+                    elseif to == ep and ep ~= 0 then table.insert(list, { from, to, false, VALUE[PAWN] }) end
+                end
+                if B[from + step] == 0 and (not capturesOnly or from + step < 30 or from + step >= 90) then
+                    addPawn(list, from, from + step, 0)
+                    local home = side == WHITE and 80 or 30
+                    if r == home and B[from + 2 * step] == 0 then
+                        table.insert(list, { from, from + 2 * step, false, 0 })
+                    end
+                end
+            elseif piece > 0 and piece <= KING then
+                local slides = piece ~= KNIGHT and piece ~= KING
+                for _, d in ipairs(DIRS[piece]) do
+                    local to = from + d
+                    while B[to] ~= OFF do
+                        local target = B[to] * side
+                        if target > 0 then break end
+                        if target < 0 then
+                            table.insert(list, { from, to, false, VALUE[-target] })
+                            break
+                        end
+                        if not capturesOnly then table.insert(list, { from, to, false, 0 }) end
+                        if not slides then break end
+                        to = to + d
+                    end
+                end
+                -- Castling: rights, empty path, and the king never crosses an attack
+                if piece == KING and not capturesOnly and (castle[from + 3] or castle[from - 4])
+                    and from == (side == WHITE and 95 or 25) and not attacked(from, -side) then
+                    if castle[from + 3] and B[from + 1] == 0 and B[from + 2] == 0 and not attacked(from + 1, -side) then
+                        table.insert(list, { from, from + 2, false, 0 })
+                    end
+                    if castle[from - 4] and B[from - 1] == 0 and B[from - 2] == 0 and B[from - 3] == 0
+                        and not attacked(from - 1, -side) then
+                        table.insert(list, { from, from - 2, false, 0 })
+                    end
+                end
             end
-            
-            -- Restore board
-            board[move.from.row][move.from.col] = board[move.to.row][move.to.col]
-            board[move.to.row][move.to.col] = originalPiece
         end
-        table.sort(allMoves, function(a, b) return a.score > b.score end)
-        bestMove = allMoves[1]
     end
-    
-    if bestMove then
-        -- Capture piece if exists (AI is capturing)
-        local targetPiece = getPiece(bestMove.to.row, bestMove.to.col)
-        if targetPiece.type ~= EMPTY then
-            local capturedColor = targetPiece.color == WHITE and "white" or "black"
-            table.insert(capturedPieces[capturedColor], targetPiece.type)
-        end
-        
-        -- Execute the move
-        board[bestMove.to.row][bestMove.to.col] = board[bestMove.from.row][bestMove.from.col]
-        board[bestMove.from.row][bestMove.from.col] = {color = EMPTY, type = EMPTY}
-        
-        lastMove = {from = bestMove.from, to = bestMove.to}
-        table.insert(moveHistory, bestMove)
-        
-        currentTurn = currentTurn == WHITE and BLACK or WHITE
-        return true
+    return list
+end
+
+-- Squares where a move ends castling rights: the king's and the rooks'
+local RIGHTS = { [21] = { 21 }, [28] = { 28 }, [25] = { 21, 28 }, [91] = { 91 }, [98] = { 98 }, [95] = { 91, 98 } }
+
+-- Plays a move and returns what "undo" needs to take it back
+local function make(m)
+    local from, to = m[1], m[2]
+    local piece, captured = B[from], B[to]
+    local u = { captured, castle, ep, half, score, 0 }
+    local kind = piece * turn
+    put(from, 0)
+    put(to, m[3] and m[3] * turn or piece)
+    half = (kind == PAWN or captured ~= 0) and 0 or half + 1
+    if kind == PAWN and to == ep and ep ~= 0 then
+        u[6] = to + 10 * turn           -- pawn captured in passing
+        put(u[6], 0)
     end
-    
-    return false
+    ep = (kind == PAWN and math.abs(to - from) == 20) and (from + to) // 2 or 0
+    if kind == KING then
+        king[turn] = to
+        if to - from == 2 then put(from + 3, 0); put(from + 1, ROOK * turn)
+        elseif from - to == 2 then put(from - 4, 0); put(from - 1, ROOK * turn) end
+    end
+    if RIGHTS[from] or RIGHTS[to] then
+        castle = table.clone(castle)
+        for _, sq in ipairs(RIGHTS[from] or {}) do castle[sq] = nil end
+        for _, sq in ipairs(RIGHTS[to] or {}) do castle[sq] = nil end
+    end
+    turn = -turn
+    return u
+end
+
+local function unmake(m, u)
+    turn = -turn
+    local from, to = m[1], m[2]
+    B[from] = m[3] and PAWN * turn or B[to]
+    B[to] = u[1]
+    if u[6] ~= 0 then B[u[6]] = -PAWN * turn end
+    if B[from] == KING * turn then
+        king[turn] = from
+        if to - from == 2 then B[from + 1] = 0; B[from + 3] = ROOK * turn
+        elseif from - to == 2 then B[from - 1] = 0; B[from - 4] = ROOK * turn end
+    end
+    castle, ep, half, score = u[2], u[3], u[4], u[5]
+end
+
+local function legalMoves()
+    local legal, side = {}, turn
+    for _, m in ipairs(generate(false)) do
+        local u = make(m)
+        if not inCheck(side) then table.insert(legal, m) end
+        unmake(m, u)
+    end
+    return legal
+end
+
+-- Text that identifies the position, to detect repetitions
+local function positionKey()
+    local parts = { turn, ep }
+    for _, sq in ipairs({ 21, 28, 91, 98 }) do table.insert(parts, castle[sq] and 1 or 0) end
+    for r = 20, 90, 10 do table.insert(parts, table.concat(B, ",", r + 1, r + 8)) end
+    return table.concat(parts, ";")
 end
 
 ---------------------------------------------------------------------------
--- Drawing functions
+-- Computer player: alpha-beta search inside a coroutine
+
+local seen  = {}        -- [positionKey] = times it has been on the board
+local nodes = 0
+
+local function breathe()
+    nodes = nodes + 1
+    if nodes % NODES_PER_TICK == 0 then coroutine.yield() end
+end
+
+-- Best captures first, which makes the search much shorter
+local function order(list)
+    for _, m in ipairs(list) do
+        m[5] = m[4] > 0 and m[4] * 10 - VALUE[math.abs(B[m[1]])] / 10 or 0
+    end
+    table.sort(list, function(a, b) return a[5] > b[5] end)
+    return list
+end
+
+-- Follows captures until the position is calm
+local function quiesce(alpha, beta)
+    breathe()
+    local best = score * turn
+    if best >= beta then return best end
+    alpha = math.max(alpha, best)
+    local side = turn
+    for _, m in ipairs(order(generate(true))) do
+        local u = make(m)
+        if not inCheck(side) then
+            local v = -quiesce(-beta, -alpha)
+            unmake(m, u)
+            best = math.max(best, v)
+            alpha = math.max(alpha, v)
+            if alpha >= beta then return best end
+        else
+            unmake(m, u)
+        end
+    end
+    return best
+end
+
+local function search(depth, alpha, beta, ply, quiet)
+    if depth == 0 then
+        if quiet then return quiesce(alpha, beta) end
+        return score * turn
+    end
+    breathe()
+    local side, best = turn, nil
+    for _, m in ipairs(order(generate(false))) do
+        local u = make(m)
+        if not inCheck(side) then
+            local v = -search(depth - 1, -beta, -alpha, ply + 1, quiet)
+            unmake(m, u)
+            if not best or v > best then best = v end
+            alpha = math.max(alpha, v)
+            if alpha >= beta then return best end
+        else
+            unmake(m, u)
+        end
+    end
+    if best then return best end
+    return inCheck(side) and -100000 + ply or 0     -- mate, the sooner the better, or stalemate
+end
+
+local function think(level)
+    local moves = legalMoves()
+    for i = #moves, 2, -1 do        -- shuffle, so equal moves vary between games
+        local j = math.random(i)
+        moves[i], moves[j] = moves[j], moves[i]
+    end
+    local best, bestValue = nil, -math.huge
+    for _, m in ipairs(order(moves)) do
+        local u = make(m)
+        local v
+        if (seen[positionKey()] or 0) >= 2 then v = 0       -- it would be a draw
+        else v = -search(level.depth - 1, -math.huge, -bestValue + level.noise, 1, level.quiet) end
+        unmake(m, u)
+        v = v + math.random() * level.noise
+        if v > bestValue then best, bestValue = m, v end
+    end
+    return best
+end
+
+---------------------------------------------------------------------------
+-- Game
+
+local _video, _font, _theme, _onClose
+local _sprites, _colors
+
+local _level   = 1
+local _lives   = 3
+local _state   = nil        -- "play", "promote", "over", or nil before the first game
+local _result  = nil        -- { title, text, color, next } when the game is over
+local _cursor  = 85
+local _picked  = nil        -- square of the selected piece
+local _targets = {}         -- [square] = move of the selected piece
+local _legal   = {}
+local _history = {}         -- { move text, captured, position before it }
+local _shown   = {}         -- copy of B to draw: the search moves pieces on B
+local _check   = nil        -- square of a king in check
+local _brain   = nil        -- coroutine while the computer thinks
+local _answer  = nil        -- move it has chosen, played when _wait ends
+local _wait    = 0
+
+local function snapshot()
+    return { table.clone(B), turn, castle, ep, half, table.clone(king), score }
+end
+
+local function squareName(sq) return string.char(96 + sq % 10) .. (10 - sq // 10) end
+
+local function unpick() _picked, _targets = nil, {} end
+
+local function finish(title, text, kind, onNext)
+    _state = "over"
+    _result = { title, text, kind, onNext }
+end
+
+local function drawn()
+    if half >= 100 then return "50 moves without progress" end
+    if (seen[positionKey()] or 0) >= 3 then return "Position repeated 3 times" end
+    local minors = 0
+    for r = 20, 90, 10 do
+        for sq = r + 1, r + 8 do
+            local p = math.abs(B[sq])
+            if p == KNIGHT or p == BISHOP then minors = minors + 1
+            elseif p ~= 0 and p ~= KING then return nil end
+        end
+    end
+    return minors <= 1 and "Not enough pieces to win" or nil
+end
+
+local startTurn, newGame
+
+-- After every move: is the game over? If not, who plays?
+function startTurn()
+    _shown = table.clone(B)
+    _legal = legalMoves()
+    _check = inCheck(turn) and king[turn] or nil
+    unpick()
+    if #_legal > 0 then
+        local reason = drawn()
+        if reason then
+            finish("DRAW", reason, "prompt", newGame)
+            return
+        end
+        _state = "play"
+        if _check then SoundSystem:Sfx("check") end
+        if turn == BLACK then
+            _wait = THINK_TICKS
+            _brain = coroutine.create(think)
+        end
+    elseif not _check then
+        finish("DRAW", "Stalemate", "prompt", newGame)
+    elseif turn == BLACK then
+        SoundSystem:Sfx("win")
+        if _level < #LEVELS then
+            finish("CHECKMATE, YOU WIN!", "Next level: " .. LEVELS[_level + 1].name, "success", function()
+                _level = _level + 1
+                newGame()
+            end)
+        else
+            finish("CHECKMATE, YOU WIN!", "You have beaten every level", "success", function()
+                _level, _lives = 1, 3
+                newGame()
+            end)
+        end
+    else
+        SoundSystem:Sfx("gameover")
+        _lives = _lives - 1
+        if _lives > 0 then
+            finish("CHECKMATE", _lives == 1 and "1 life left" or _lives .. " lives left", "error", newGame)
+        else
+            finish("GAME OVER", "No lives left", "error", function()
+                _level, _lives = 1, 3
+                newGame()
+            end)
+        end
+    end
+end
+
+function newGame()
+    resetPosition()
+    seen = { [positionKey()] = 1 }
+    _history, _brain, _answer, _result = {}, nil, nil, nil
+    _cursor = 85
+    startTurn()
+end
+
+local function play(m)
+    local entry = { squareName(m[1]) .. squareName(m[2]), 0, snapshot(), m }
+    if B[m[1]] == KING * turn and math.abs(m[2] - m[1]) == 2 then entry[1] = m[2] > m[1] and "O-O" or "O-O-O" end
+    if m[3] then entry[1] = entry[1] .. "=" .. ("PNBRQ"):sub(m[3], m[3]) end
+    local mover = turn
+    local u = make(m)
+    entry[2] = u[6] ~= 0 and -PAWN * mover or u[1]
+    table.insert(_history, entry)
+    local key = positionKey()
+    seen[key] = (seen[key] or 0) + 1
+    SoundSystem:Sfx(entry[2] ~= 0 and "capture" or "move")
+    startTurn()
+end
+
+-- Goes back to the player's previous turn
+local function takeBack()
+    if _brain or #_history == 0 or _state ~= "play" then return end
+    for _ = 1, math.min(2, #_history) do
+        local key = positionKey()
+        seen[key] = seen[key] - 1
+        local s = table.remove(_history)[3]
+        B, turn, castle, ep, half, king, score = s[1], s[2], s[3], s[4], s[5], s[6], s[7]
+    end
+    startTurn()
+end
+
+local function choose(sq)
+    _cursor = sq
+    if turn ~= WHITE or _brain then return end
+    local m = _targets[sq]
+    if m then
+        if m[3] then _state = "promote" else play(m) end
+        return
+    end
+    local again = _picked == sq
+    unpick()
+    if again or B[sq] <= 0 then return end
+    for _, move in ipairs(_legal) do
+        -- Of the four promotions, the queen comes first
+        if move[1] == sq and not _targets[move[2]] then _targets[move[2]] = move end
+    end
+    _picked = sq
+    SoundSystem:Sfx("click")
+end
+
+local PROMOTIONS = { QUEEN, ROOK, BISHOP, KNIGHT }
+local PROMO_KEYS = { Q = QUEEN, R = ROOK, B = BISHOP, N = KNIGHT, Return = QUEEN, KeypadEnter = QUEEN }
+
+local function promote(piece)
+    local m = _targets[_cursor]
+    play({ m[1], m[2], piece, m[4] })
+end
+
+---------------------------------------------------------------------------
+-- App
+
+local CELL    = 16
+local BOARD_X = 112
+local BOARD_Y = BD.CONTENT_Y + 4
+local RIGHT_X = BOARD_X + 8 * CELL + 8
+local PROMO_X = BOARD_X + 2 * CELL
+local PROMO_Y = BOARD_Y + 3 * CELL + 8
+
+function Chess:Init(video, font, theme, onClose)
+    _video, _font, _theme, _onClose = video, font, theme, onClose
+    _sprites = gdt.ROM.User.SpriteSheets["Img/Games/sprChess.png"]
+    _colors = {
+        light = Color(150, 165, 190), dark = Color(84, 98, 128),
+        white = Color(255, 255, 255), black = Color(240, 120, 70),
+        last  = Color(120, 140, 80),  target = Color(120, 230, 130),
+    }
+    if not _state then newGame() elseif _state == "over" then _result[4]() end
+end
+
+local MOVES = { LeftArrow = -1, RightArrow = 1, UpArrow = -10, DownArrow = 10 }
+
+function Chess:HandleKey(name)
+    if name == "Escape" then
+        if _state == "promote" then _state = "play"; unpick() else _onClose() end
+        return
+    end
+    local enter = name == "Return" or name == "KeypadEnter" or name == "Space"
+    if _state == "over" then
+        if enter then _result[4]() end
+        return
+    end
+    if _state == "promote" then
+        if PROMO_KEYS[name] then promote(PROMO_KEYS[name]) end
+        return
+    end
+    local pick = tonumber(name:match("^Alpha([1-3])$") or name:match("^Keypad([1-3])$"))
+    if pick then
+        _level, _lives = pick, 3
+        newGame()
+    elseif MOVES[name] then
+        if _shown[_cursor + MOVES[name]] ~= OFF then _cursor = _cursor + MOVES[name] end
+    elseif enter then choose(_cursor)
+    elseif name == "N" then newGame()
+    elseif name == "U" then takeBack() end
+end
+
+function Chess:HandleMouse(button, x, y, down)
+    if not down then return end
+    if _state == "over" then
+        _result[4]()
+    elseif _state == "promote" then
+        local i = math.floor((x - PROMO_X) / CELL) + 1
+        if y >= PROMO_Y and y < PROMO_Y + CELL and PROMOTIONS[i] then promote(PROMOTIONS[i]) end
+    else
+        local c, r = math.floor((x - BOARD_X) / CELL) + 1, math.floor((y - BOARD_Y) / CELL) + 2
+        if c >= 1 and c <= 8 and r >= 2 and r <= 9 then choose(r * 10 + c) end
+    end
+end
+
+function Chess:Update()
+    if not _brain then return end
+    _wait = _wait - 1
+    if not _answer then
+        local ok, move = coroutine.resume(_brain, LEVELS[_level])
+        if not ok then
+            _brain, _state = nil, nil       -- the board is half way through a search
+            error(move)
+        end
+        _answer = move
+    elseif _wait <= 0 then
+        local move = _answer
+        _brain, _answer = nil, nil
+        play(move)
+    end
+end
+
+---------------------------------------------------------------------------
+-- Draw
+
+local function text(x, y, txt, col) Utils:DrawText(_video, _font, x, y, txt, col) end
+
+local function drawPiece(x, y, piece)
+    _video:DrawSprite(vec2(x, y), _sprites, math.abs(piece) - 1, 0, piece > 0 and _colors.white or _colors.black, color.clear)
+end
 
 local function drawBoard()
-    for row = 1, BOARD_SIZE do
-        for col = 1, BOARD_SIZE do
-            local x = BOARD_X + (col - 1) * CELL_SIZE
-            local y = BOARD_Y + (row - 1) * CELL_SIZE
-            
-            -- Alternate colors using theme
-            if (row + col) % 2 == 0 then
-                _video:FillRect(vec2(x, y), vec2(x + CELL_SIZE - 1, y + CELL_SIZE - 1), Color(255, 255, 255))
-            else
-                _video:FillRect(vec2(x, y), vec2(x + CELL_SIZE - 1, y + CELL_SIZE - 1), getThemeColor("text"))
+    local last = _history[#_history] and _history[#_history][4]
+    for r = 2, 9 do
+        for c = 1, 8 do
+            local sq = r * 10 + c
+            local x, y = BOARD_X + (c - 1) * CELL, BOARD_Y + (r - 2) * CELL
+            local corner = vec2(x + CELL - 1, y + CELL - 1)
+            local col = (r + c) % 2 == 1 and _colors.light or _colors.dark
+            if last and (last[1] == sq or last[2] == sq) then col = _colors.last end
+            if sq == _check then col = _theme.error end
+            _video:FillRect(vec2(x, y), corner, col)
+            local piece = _shown[sq]
+            if piece ~= 0 then drawPiece(x, y, piece) end
+            if _targets[sq] then
+                if piece ~= 0 then _video:DrawRect(vec2(x, y), corner, _colors.target)
+                else _video:FillRect(vec2(x + 6, y + 6), vec2(x + 9, y + 9), _colors.target) end
             end
-            
-            -- Highlight last move
-            if lastMove then
-                if (lastMove.from.row == row and lastMove.from.col == col) or
-                   (lastMove.to.row == row and lastMove.to.col == col) then
-                    _video:FillRect(vec2(x, y), vec2(x + CELL_SIZE - 1, y + CELL_SIZE - 1), Color(255, 255, 0))
-                end
-            end
-            
-            -- Highlight cursor
-            if cursorPos.row == row and cursorPos.col == col then
-                -- Use complementary color from theme
-                local cursorColor = getComplementaryColor(_theme.text)
-                
-                -- Draw thick border (2px)
-                _video:DrawRect(vec2(x, y), vec2(x + CELL_SIZE - 1, y + CELL_SIZE - 1), cursorColor)
-                _video:DrawRect(vec2(x + 1, y + 1), vec2(x + CELL_SIZE - 2, y + CELL_SIZE - 2), cursorColor)
-                
-                -- Draw corner accents pointing inward (4px from each corner)
-                -- Top-left corner
-                _video:FillRect(vec2(x + 2, y + 2), vec2(x + 4, y + 3), cursorColor)
-                _video:FillRect(vec2(x + 2, y + 2), vec2(x + 3, y + 4), cursorColor)
-                
-                -- Top-right corner
-                _video:FillRect(vec2(x + CELL_SIZE - 5, y + 2), vec2(x + CELL_SIZE - 3, y + 3), cursorColor)
-                _video:FillRect(vec2(x + CELL_SIZE - 4, y + 2), vec2(x + CELL_SIZE - 3, y + 4), cursorColor)
-                
-                -- Bottom-left corner
-                _video:FillRect(vec2(x + 2, y + CELL_SIZE - 4), vec2(x + 4, y + CELL_SIZE - 3), cursorColor)
-                _video:FillRect(vec2(x + 2, y + CELL_SIZE - 5), vec2(x + 3, y + CELL_SIZE - 3), cursorColor)
-                
-                -- Bottom-right corner
-                _video:FillRect(vec2(x + CELL_SIZE - 5, y + CELL_SIZE - 4), vec2(x + CELL_SIZE - 3, y + CELL_SIZE - 3), cursorColor)
-                _video:FillRect(vec2(x + CELL_SIZE - 4, y + CELL_SIZE - 5), vec2(x + CELL_SIZE - 3, y + CELL_SIZE - 3), cursorColor)
-            end
-            
-            -- Highlight selected piece
-            if selectedPiece and selectedPiece.row == row and selectedPiece.col == col then
-                _video:DrawRect(vec2(x + 1, y + 1), vec2(x + CELL_SIZE - 2, y + CELL_SIZE - 2), getThemeColor("prompt"))
-            end
-            
-            -- Highlight valid moves
-            for _, move in ipairs(validMoves) do
-                if move.row == row and move.col == col then
-                    -- Use complementary color from theme
-                    local validMoveColor = getComplementaryColor(_theme.text)
-                    _video:FillRect(vec2(x + 4, y + 4), vec2(x + CELL_SIZE - 5, y + CELL_SIZE - 5), validMoveColor)
-                end
-            end
-            
-            -- Draw pieces
-            local piece = getPiece(row, col)
-            if piece.type ~= EMPTY and _pieceSprites then
-                local spriteIndex = PIECE_SPRITES[piece.color][piece.type]
-                local pieceColor = piece.color == WHITE and playerPieceColor or _theme.text
-                _video:DrawSprite(
-                    vec2(x, y), 
-                    _pieceSprites,
-                    spriteIndex, 0, -- column 0, row 0 (single row spritesheet)
-                    pieceColor,
-                    color.clear
-                )
+            if sq == _picked then _video:DrawRect(vec2(x, y), corner, _colors.target) end
+            if sq == _cursor and _state == "play" then
+                _video:DrawRect(vec2(x, y), corner, _colors.white)
             end
         end
+        text(BOARD_X - 7, BOARD_Y + (r - 2) * CELL + 5, tostring(10 - r), _theme.dim)
     end
-    
-    -- Draw board coordinates
-    for i = 1, BOARD_SIZE do
-        -- Row numbers
-        tp(BOARD_X - 19, BOARD_Y + (i - 1) * CELL_SIZE + 6, tostring(9 - i), getThemeColor("text"))
-        -- Column letters
-        tp(BOARD_X + (i - 1) * CELL_SIZE - 3, BOARD_Y + BOARD_SIZE * CELL_SIZE + 2, string.char(96 + i), getThemeColor("text"))
-    end
+    for c = 1, 8 do text(BOARD_X + (c - 1) * CELL + 6, BOARD_Y + 8 * CELL + 3, string.char(96 + c), _theme.dim) end
 end
 
-local function drawCapturedPieces()
-    -- Position within content area
-    local startY = BOARD_Y + 5 -- Above board
-    local rightX = BOARD_X + BOARD_SIZE * CELL_SIZE + 5 -- Right of board
-    
-    -- Draw captured pieces in rows, divided by team
-    local piecesPerRow = 5
-    local pieceSpacing = 16
-    local rowSpacing = 18
-    
-    -- PC captured pieces (top section)
-    if #capturedPieces.white > 0 then
-        tp(rightX, startY, "PC Captured:", getThemeColor("dim"))
-        
-        local x = rightX
-        local y = startY + 10
-        
-        for i, pieceType in ipairs(capturedPieces.white) do
-            if _pieceSprites then
-                -- New row every 5 pieces
-                if (i - 1) % piecesPerRow == 0 and i > 1 then
-                    x = rightX
-                    y = y + rowSpacing
-                end
-                
-                local spriteIndex = PIECE_SPRITES[WHITE][pieceType]
-                _video:DrawSprite(
-                    vec2(x, y),
-                    _pieceSprites,
-                    spriteIndex, 0,
-                    playerPieceColor, -- Player pieces use random color
-                    color.clear
-                )
-                x = x + pieceSpacing
-            end
-        end
-    end
-    
-    -- Player captured pieces (bottom section)
-    if #capturedPieces.black > 0 then
-        -- Calculate Y position based on whether PC has pieces
-        local playerStartY = startY
-        if #capturedPieces.white > 0 then
-            -- Calculate rows needed for PC pieces
-            local pcRows = math.ceil(#capturedPieces.white / piecesPerRow)
-            playerStartY = startY + 10 + (pcRows * rowSpacing) + 5 -- 5px gap
-        else
-            playerStartY = startY + 10
-        end
-        
-        tp(rightX, playerStartY, "You Captured:", getThemeColor("dim"))
-        
-        local x = rightX
-        local y = playerStartY + 10
-        
-        for i, pieceType in ipairs(capturedPieces.black) do
-            if _pieceSprites then
-                -- New row every 5 pieces
-                if (i - 1) % piecesPerRow == 0 and i > 1 then
-                    x = rightX
-                    y = y + rowSpacing
-                end
-                
-                local spriteIndex = PIECE_SPRITES[BLACK][pieceType]
-                _video:DrawSprite(
-                    vec2(x, y),
-                    _pieceSprites,
-                    spriteIndex, 0,
-                    getThemeColor("text"), -- AI pieces use theme color
-                    color.clear
-                )
-                x = x + pieceSpacing
-            end
+local function drawTaken(y, side)
+    local n = 0
+    for _, h in ipairs(_history) do
+        if h[2] * side > 0 then
+            drawPiece(RIGHT_X + (n % 8) * 9, y + (n // 8) * 14, h[2])
+            n = n + 1
         end
     end
 end
 
-local function drawUI()
-    -- Title
-    tp(BOARD_X, BOARD_Y - 25, "CHESS", getThemeColor("success"))
-    
-    -- Current turn
-    local turnText = currentTurn == WHITE and "White's Turn" or "Black's Turn"
-    tp(BOARD_X + 100, BOARD_Y - 25, turnText, getThemeColor("text"))
-    
-    -- Level indicator
-    local levelText = string.format("Level %d/3", currentLevel)
-    tp(BOARD_X, BOARD_Y - 16, levelText, getThemeColor("success"))
-    
-    -- Difficulty
-    local diffText = "Difficulty: " .. (difficulty == 1 and "Easy" or difficulty == 2 and "Medium" or "Hard")
-    tp(BOARD_X + 80, BOARD_Y - 16, diffText, getThemeColor("dim"))
-    
-    -- Check warning
-    if inCheck.white or inCheck.black then
-        local checkText = (currentTurn == WHITE and inCheck.white) or (currentTurn == BLACK and inCheck.black)
-        if checkText then
-            tp(BOARD_X + 200, BOARD_Y - 25, "CHECK!", getThemeColor("error"))
-        end
-    end
-    
-    -- Game over - activate popup instead of drawing on board
-    if gameOver and not gameOverPopup then
-        local winnerText = winner == WHITE and "White Wins!" or "Black Wins!"
-        
-        if winner == WHITE then
-            if currentLevel < 3 then
-                popupMessage = "Level Complete!"
-                popupType = "next_level"
-            else
-                popupMessage = "All Levels Completed!"
-                popupType = "game_completed"
-            end
-        else
-            -- Player lost - lose a life
-            lives = lives - 1
-            if lives > 0 then
-                popupMessage = "Lost a Life! (" .. lives .. " left)"
-                popupType = "lose_life"
-            else
-                popupMessage = "Game Over - No Lives Left!"
-                popupType = "final_game_over"
-            end
-        end
-        
-        gameOverPopup = true
-    end
-    
-    -- Controls and Instructions
-    tp(10, BOARD_Y + 15, "HOW TO PLAY:", getThemeColor("success"))
-    tp(10, BOARD_Y + 25, "You play WHITE (bottom)", getThemeColor("text"))
-    tp(10, BOARD_Y + 35, "Arrow keys: Move cursor", getThemeColor("dim"))
-    tp(10, BOARD_Y + 45, "Enter: Select/Move", getThemeColor("dim"))
-    tp(10, BOARD_Y + 55, "Green = valid moves", getThemeColor("dim"))
-    tp(10, BOARD_Y + 65, "1-3: Difficulty", getThemeColor("text"))
-    tp(10, BOARD_Y + 75, "N: New Game", getThemeColor("text"))
-    tp(10, BOARD_Y + 85, "Esc: Exit", getThemeColor("text"))
-    
-    -- Lives display
-    tp(10, BOARD_Y + 105, "LIVES:", getThemeColor("success"))
-    for i = 1, 3 do
-        if i <= lives then
-            tp(50 + (i-1)*8, BOARD_Y + 105, "<3", getThemeColor("success"))  -- Heart
-        else
-            tp(50 + (i-1)*8, BOARD_Y + 105, "</3", getThemeColor("dim"))  -- Broken heart
-        end
-    end
-end
+function Chess:Draw()
+    _video:FillRect(vec2(0, BD.CONTENT_Y), vec2(BD.SW - 1, BD.SH - 1), _theme.bg)
 
----------------------------------------------------------------------------
--- Debug functions (hidden - only accessible via F1-F3 keys)
+    -- Left: level, lives, help
+    local y = BOARD_Y
+    for i, l in ipairs(LEVELS) do
+        text(4, y, i .. " " .. l.name, i == _level and _theme.prompt or _theme.dim)
+        y = y + 8
+    end
+    text(4, y + 6, "Lives " .. _lives .. " of 3", _theme.text)
+    local status, col = "Your turn (white)", _theme.success
+    if _state == "over" then status, col = "Game over", _theme.dim
+    elseif _brain then status, col = "Thinking...", _theme.dim
+    elseif _check then status, col = "CHECK! Your turn", _theme.error end
+    text(4, y + 20, status, col)
+    local help = { "Click or arrows", "and Enter to move", "1-3 level", "N   new game", "U   take back", "Esc exit" }
+    for i, ln in ipairs(help) do text(4, BD.SH - 56 + i * 8, ln, _theme.dim) end
 
-local CHESS_DEBUG_KEYS = false
-
-local function forceWin(winnerColor)
-    -- Force game over with specified winner
-    gameOver = true
-    winner = winnerColor
-    gameOverPopup = false -- Reset to trigger popup creation
-    
-    -- The popup will be created in the next draw cycle
-end
-
----------------------------------------------------------------------------
--- Game logic
-
-local function updateGameState()
-    -- Update check status
-    inCheck.white = isInCheck(WHITE)
-    inCheck.black = isInCheck(BLACK)
-    
-    -- Check for checkmate or stalemate
-    local hasValidMoves = false
-    for row = 1, BOARD_SIZE do
-        for col = 1, BOARD_SIZE do
-            local piece = getPiece(row, col)
-            if piece.color == currentTurn and piece.type ~= EMPTY then
-                local moves = getValidMoves(row, col)
-                local legalMoves = filterLegalMoves(moves, row, col)
-                if #legalMoves > 0 then
-                    hasValidMoves = true
-                    break
-                end
-            end
-        end
-        if hasValidMoves then break end
-    end
-    
-    if not hasValidMoves then
-        gameOver = true
-        if (currentTurn == WHITE and inCheck.white) or (currentTurn == BLACK and inCheck.black) then
-            winner = currentTurn == WHITE and BLACK or WHITE
-        else
-            winner = nil -- Stalemate
-        end
-    end
-end
-
-local function handleSquareClick(row, col)
-    if gameOver then return end
-    
-    if selectedPiece then
-        -- Check if clicking on the same selected piece (deselect)
-        if selectedPiece.row == row and selectedPiece.col == col then
-            selectedPiece = nil
-            validMoves = {}
-            return
-        end
-        
-        -- Try to move
-        local validMove = false
-        for _, move in ipairs(validMoves) do
-            if move.row == row and move.col == col then
-                validMove = true
-                break
-            end
-        end
-        
-        if validMove then
-            -- Capture piece if exists
-            local targetPiece = getPiece(row, col)
-            if targetPiece.type ~= EMPTY then
-                local capturedColor = targetPiece.color == WHITE and "white" or "black"
-                table.insert(capturedPieces[capturedColor], targetPiece.type)
-            end
-            
-            -- Make move
-            board[row][col] = board[selectedPiece.row][selectedPiece.col]
-            board[selectedPiece.row][selectedPiece.col] = {color = EMPTY, type = EMPTY}
-            
-            lastMove = {from = selectedPiece, to = {row = row, col = col}}
-            table.insert(moveHistory, lastMove)
-            
-            currentTurn = currentTurn == WHITE and BLACK or WHITE
-            selectedPiece = nil
-            validMoves = {}
-            
-            updateGameState()
-            
-            -- AI move immediately after player move
-            if currentTurn == BLACK and not gameOver then
-                makeAIMove()
-                updateGameState()
-            end
-        else
-            -- Select new piece
-            local piece = getPiece(row, col)
-            if isPieceOwnedByCurrentPlayer(piece) then
-                selectedPiece = {row = row, col = col}
-                local moves = getValidMoves(row, col)
-                validMoves = filterLegalMoves(moves, row, col)
-            else
-                selectedPiece = nil
-                validMoves = {}
-            end
-        end
-    else
-        -- Select piece
-        local piece = getPiece(row, col)
-        if isPieceOwnedByCurrentPlayer(piece) then
-            selectedPiece = {row = row, col = col}
-            local moves = getValidMoves(row, col)
-            validMoves = filterLegalMoves(moves, row, col)
-        end
-    end
-end
-
----------------------------------------------------------------------------
--- Public API
-
--- Public API methods
-Chess.Init = function(self, video, font, theme, onClose)
-    -- Initialize Chess application
-    _video = video
-    _font = font
-    _theme = theme
-    _onClose = onClose
-    
-    -- Load chess pieces spritesheet
-    local rom = gdt.ROM
-    pcall(function() 
-        _pieceSprites = rom.User.SpriteSheets["Img/Games/sprChess.png"]
-    end)
-    
-    -- Initialize level system
-    currentLevel = 1
-    difficulty = 1 -- Start with easy difficulty
-    lives = 3 -- Reset lives to 3
-    exitConfirmMode = false -- Reset confirmation mode
-    gameOverPopup = false -- Reset game over popup mode
-    popupMessage = "" -- Reset popup message
-    popupType = "" -- Reset popup type
-    
-    Chess.initializeBoard()
-    playerPieceColor = generateRandomPlayerColor() -- Generate random color for player
-    currentTurn = WHITE
-    selectedPiece = nil
-    cursorPos = {row = 4, col = 4}
-    validMoves = {}
-    gameOver = false
-    winner = nil
-    moveHistory = {}
-    lastMove = nil
-    inCheck = {white = false, black = false}
-    capturedPieces = {white = {}, black = {}} -- Reset captured pieces
-end
-
-Chess.HandleKey = function(self, name, shift, ctrl)
-    if name == "Escape" then
-        if exitConfirmMode then
-            -- Cancel confirmation
-            exitConfirmMode = false
-        else
-            -- Enter confirmation mode
-            exitConfirmMode = true
-        end
-        return
-    end
-    
-    if name == "Return" then
-        if exitConfirmMode then
-            -- Confirm exit
-            if _onClose then _onClose() end
-            return
-        elseif gameOverPopup then
-            -- Handle game over popup with Enter
-            if popupType == "next_level" then
-                -- Advance to next level
-                local advanced = advanceToNextLevel()
-                if not advanced then
-                    -- Game completed, reset to level 1
-                    currentLevel = 1
-                    difficulty = 1
-                    advanceToNextLevel()
-                end
-            elseif popupType == "lose_life" then
-                -- Lost a life - retry current level
-                Chess.initializeBoard()
-                playerPieceColor = generateRandomPlayerColor()
-                currentTurn = WHITE
-                selectedPiece = nil
-                cursorPos = {row = 4, col = 4}
-                validMoves = {}
-                gameOver = false
-                winner = nil
-                moveHistory = {}
-                lastMove = nil
-                inCheck = {white = false, black = false}
-                capturedPieces = {white = {}, black = {}}
-            elseif popupType == "final_game_over" then
-                -- No lives left - exit game
-                if _onClose then _onClose() end
-                return
-            else
-                -- New game (game_completed)
-                Chess.initializeBoard()
-                playerPieceColor = generateRandomPlayerColor()
-                currentTurn = WHITE
-                selectedPiece = nil
-                cursorPos = {row = 4, col = 4}
-                validMoves = {}
-                gameOver = false
-                winner = nil
-                moveHistory = {}
-                lastMove = nil
-                inCheck = {white = false, black = false}
-                capturedPieces = {white = {}, black = {}}
-            end
-            
-            -- Close popup
-            gameOverPopup = false
-            popupMessage = ""
-            popupType = ""
-            return
-        end
-    end
-    
-    -- DEBUG KEYS (development only, enable with CHESS_DEBUG_KEYS)
-    if CHESS_DEBUG_KEYS and name == "F1" then
-        -- Force White win (player wins)
-        forceWin(WHITE)
-        return
-    end
-    
-    if CHESS_DEBUG_KEYS and name == "F2" then
-        -- Force Black win (player loses)
-        forceWin(BLACK)
-        return
-    end
-    
-    if CHESS_DEBUG_KEYS and name == "F3" then
-        -- Reset board completely (debug reset)
-        Chess.initializeBoard()
-        playerPieceColor = generateRandomPlayerColor()
-        currentTurn = WHITE
-        selectedPiece = nil
-        cursorPos = {row = 4, col = 4}
-        validMoves = {}
-        gameOver = false
-        winner = nil
-        moveHistory = {}
-        lastMove = nil
-        inCheck = {white = false, black = false}
-        capturedPieces = {white = {}, black = {}}
-        return
-    end
-    
-    -- Don't process other keys while in confirmation mode or game over popup
-    if exitConfirmMode or gameOverPopup then
-        return
-    end
-    
-    if name == "N" then
-        -- Don't process N if game over popup is active (use Enter instead)
-        if not gameOverPopup then
-            if gameOver and winner == WHITE and currentLevel < 3 then
-                -- Advance to next level
-                local advanced = advanceToNextLevel()
-                if not advanced then
-                    -- Game completed, reset to level 1
-                    currentLevel = 1
-                    difficulty = 1
-                    advanceToNextLevel()
-                end
-            else
-                -- Reset current level or start new game
-                exitConfirmMode = false -- Reset confirmation mode
-                Chess.initializeBoard()
-                playerPieceColor = generateRandomPlayerColor() -- New random color
-                currentTurn = WHITE
-                selectedPiece = nil
-                cursorPos = {row = 4, col = 4}
-                validMoves = {}
-                gameOver = false
-                winner = nil
-                moveHistory = {}
-                lastMove = nil
-                inCheck = {white = false, black = false}
-                capturedPieces = {white = {}, black = {}} -- Reset captured pieces
-            end
-        end
-        return
-    end
-    
-    if name >= "1" and name <= "3" then
-        difficulty = tonumber(name)
-        return
-    end
-    
-    -- Arrow keys for cursor movement
-    if name == "UpArrow" then
-        cursorPos.row = math.max(1, cursorPos.row - 1)
-        return
-    elseif name == "DownArrow" then
-        cursorPos.row = math.min(BOARD_SIZE, cursorPos.row + 1)
-        return
-    elseif name == "LeftArrow" then
-        cursorPos.col = math.max(1, cursorPos.col - 1)
-        return
-    elseif name == "RightArrow" then
-        cursorPos.col = math.min(BOARD_SIZE, cursorPos.col + 1)
-        return
-    elseif name == "Return" then
-        -- Enter key: select or move
-        handleSquareClick(cursorPos.row, cursorPos.col)
-        return
-    end
-end
-
-Chess.HandleMouse = function(self, button, x, y, pressed)
-    if not pressed or button ~= 1 then return end
-    
-    -- Convert mouse coordinates to board coordinates
-    local col = math.floor((x - BOARD_X) / CELL_SIZE) + 1
-    local row = math.floor((y - BOARD_Y) / CELL_SIZE) + 1
-    
-    if isValidSquare(row, col) then
-        handleSquareClick(row, col)
-    end
-end
-
-Chess.Update = function(self)
-    if not gameOver and currentTurn == BLACK then
-        -- AI move for black
-        makeAIMove()
-        updateGameState()
-    end
-end
-
-Chess.Draw = function(self)
-    if not _video or not _theme then return end
-    
-    -- Background - only fill content area, preserve top bar
-    _video:FillRect(vec2(0, BD.CONTENT_Y), vec2(_video.Width - 1, _video.Height - 1), _theme.bg)
-    
     drawBoard()
-    drawCapturedPieces()
-    drawUI()
-    
-    -- Draw exit confirmation dialog if active
-    if exitConfirmMode then
-        drawExitConfirmation()
+
+    -- Right: captured pieces and last moves
+    text(RIGHT_X, BOARD_Y, "Captured", _theme.dim)
+    drawTaken(BOARD_Y + 7, BLACK)
+    drawTaken(BOARD_Y + 36, WHITE)
+    text(RIGHT_X, BOARD_Y + 70, "Moves", _theme.dim)
+    local total = math.ceil(#_history / 2)
+    for i = math.max(1, total - 7), total do
+        local w, b = _history[i * 2 - 1], _history[i * 2]
+        text(RIGHT_X, BOARD_Y + 78 + (i - math.max(1, total - 7)) * 8,
+            string.format("%2d %-7s%s", i, w[1], b and b[1] or ""), i == total and _theme.text or _theme.output)
     end
-    
-    -- Draw game over popup if active
-    if gameOverPopup then
-        drawGameOverPopup()
+
+    if _state == "promote" then
+        _video:FillRect(vec2(PROMO_X - 4, PROMO_Y - 12), vec2(PROMO_X + 4 * CELL + 3, PROMO_Y + CELL + 11), _theme.bg)
+        _video:DrawRect(vec2(PROMO_X - 4, PROMO_Y - 12), vec2(PROMO_X + 4 * CELL + 3, PROMO_Y + CELL + 11), _theme.prompt)
+        text(PROMO_X + 6, PROMO_Y - 9, "Promote to:", _theme.text)
+        for i, piece in ipairs(PROMOTIONS) do
+            drawPiece(PROMO_X + (i - 1) * CELL, PROMO_Y, piece)
+            text(PROMO_X + (i - 1) * CELL + 6, PROMO_Y + CELL + 2, ("QRBN"):sub(i, i), _theme.dim)
+        end
+    elseif _state == "over" then
+        Utils:DrawDialog(_video, _font, _theme, _result[1], { _result[2], "", "Enter to continue" }, _theme[_result[3]])
     end
 end
 

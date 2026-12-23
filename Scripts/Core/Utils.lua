@@ -8,117 +8,152 @@
 Utils = {}
 
 ---------------------------------------------------------------------------
--- Convert InputName to printable character with Spanish support
--- Used by CLI, TextPad, and AIChat for consistent input handling
+-- Keyboard: InputName -> printable character
+--
+-- Always returns ONE byte (or nil), so every text field can move its cursor
+-- byte by byte. The font has no accented letters: only the glyphs ñ Ñ ¿ ¡,
+-- at the custom bytes 127-130.
+--
+-- Three layouts (command "keys"):
+--   mix  the historical IARG-OS one: US names unshifted, Spanish digits row
+--   es   Spanish keyboard, by physical key
+--   us   US keyboard
+-- Each entry is { plain, shift, altgr }.
 ---------------------------------------------------------------------------
 
+local GLYPH_n, GLYPH_N, GLYPH_QUESTION, GLYPH_EXCLAIM = "\127", "\128", "\129", "\130"
+
+local SPANISH_DIGITS = {
+    Alpha1 = {"1", "!", "|"},  Alpha2 = {"2", '"', "@"},  Alpha3 = {"3", "#", "#"},
+    Alpha4 = {"4", "$", "~"},  Alpha5 = {"5", "%"},       Alpha6 = {"6", "&", "^"},
+    Alpha7 = {"7", "/", "{"},  Alpha8 = {"8", "(", "["},  Alpha9 = {"9", ")", "]"},
+    Alpha0 = {"0", "=", "}"},
+}
+
+local LAYOUTS = {
+    mix = {
+        Minus        = {"-", "_"},           Equals       = {"=", "+", "*"},
+        LeftBracket  = {"[", "{"},           RightBracket = {"]", "}"},
+        Semicolon    = {";", ":"},           Quote        = {"'", "@", "`"},
+        Comma        = {",", ";", "<"},      Period       = {".", ":", ">"},
+        Slash        = {"/", "?", GLYPH_QUESTION},
+        Backslash    = {"\\", "|", GLYPH_EXCLAIM},
+        BackQuote    = {GLYPH_n, GLYPH_N, "~"},
+    },
+    es = {
+        Minus        = {"-", "_"},           Equals       = {"+", "*", "]"},
+        LeftBracket  = {"'", "?"},           RightBracket = {GLYPH_EXCLAIM, GLYPH_QUESTION},
+        Semicolon    = {"`", "^", "["},      Quote        = {"'", '"', "{"},
+        Comma        = {",", ";"},           Period       = {".", ":"},
+        Slash        = {"c", "C", "}"},      Backslash    = {"\\", "|", "\\"},
+        BackQuote    = {GLYPH_n, GLYPH_N},   Less         = {"<", ">"},
+    },
+    us = {
+        Alpha1 = {"1", "!", GLYPH_EXCLAIM},  Alpha2 = {"2", "@"},  Alpha3 = {"3", "#"},
+        Alpha4 = {"4", "$"},                 Alpha5 = {"5", "%"},  Alpha6 = {"6", "^"},
+        Alpha7 = {"7", "&"},                 Alpha8 = {"8", "*"},  Alpha9 = {"9", "("},
+        Alpha0 = {"0", ")"},
+        Minus        = {"-", "_"},           Equals       = {"=", "+"},
+        LeftBracket  = {"[", "{"},           RightBracket = {"]", "}"},
+        Semicolon    = {";", ":"},           Quote        = {"'", '"'},
+        Comma        = {",", "<"},           Period       = {".", ">"},
+        Slash        = {"/", "?", GLYPH_QUESTION},
+        Backslash    = {"\\", "|"},          BackQuote    = {"`", "~"},
+    },
+}
+for key, chars in pairs(SPANISH_DIGITS) do
+    LAYOUTS.mix[key] = chars
+    LAYOUTS.es[key]  = chars
+end
+
+-- Keys that mean one symbol whatever the layout is
+local DIRECT = {
+    Space = " ", Exclaim = "!", DoubleQuote = '"', Hash = "#", Dollar = "$", Percent = "%",
+    Ampersand = "&", LeftParen = "(", RightParen = ")", Asterisk = "*", Plus = "+",
+    Colon = ":", Less = "<", Greater = ">", Question = "?", At = "@", Caret = "^",
+    Underscore = "_", LeftCurlyBracket = "{", Pipe = "|", RightCurlyBracket = "}", Tilde = "~",
+    KeypadPeriod = ".", KeypadDivide = "/", KeypadMultiply = "*", KeypadMinus = "-",
+    KeypadPlus = "+", KeypadEquals = "=",
+}
+
+local _layoutName = "mix"
+local _altGr      = false   -- AltGr held, kept up to date by IARG-OS.lua
+
+function Utils:SetAltGr(held) _altGr = held and true or false end
+function Utils:GetLayout()    return _layoutName end
+
+function Utils:SetLayout(name)
+    if not LAYOUTS[name] then return false end
+    _layoutName = name
+    return true
+end
+
 function Utils:InputToChar(name, shift)
-    -- Spanish character substitutes (consistent across all apps)
-    -- Solo se aplican si shift está activo para no interferir con caracteres básicos
-    if shift then
-        local spanishSubs = {
-            -- Vocales con tilde (using nearby keys)
-            LeftBracket = "á",  -- Shift + [ (near 'a')
-            LeftCurlyBracket = "Á", -- Shift + { (capital á)
-            Semicolon = "é",   -- Shift + ; (near 'e')
-            Colon = "É",       -- Shift + : (capital é)
-            Quote = "í",       -- Shift + ' (near 'i')
-            DoubleQuote = "Í",  -- Shift + " (capital í)
-            Comma = "ó",       -- Shift + , (near 'o')
-            Less = "Ó",        -- Shift + < (capital ó)
-            Period = "ú",      -- Shift + . (near 'u')
-            Greater = "Ú",      -- Shift + > (capital ú)
-            
-            -- Signos españoles
-            Question = "¿",    -- Shift + ? (opening question mark)
-            Exclaim = "¡",     -- Shift + ! (inverted exclamation)
-        }
-        
-        -- Check Spanish substitutes for shifted keys
-        if spanishSubs[name] then
-            return spanishSubs[name]
+    if #name == 1 and name:match("%u") then
+        return shift and name or name:lower()
+    end
+    local pad = name:match("^Keypad(%d)$")
+    if pad then return pad end
+    local keys = LAYOUTS[_layoutName][name]
+    if keys then
+        if _altGr then return keys[3] end
+        return shift and keys[2] or keys[1]
+    end
+    return DIRECT[name]
+end
+
+---------------------------------------------------------------------------
+-- Single-line text field, shared by every prompt of the OS.
+-- field = { text = "", cursor = 0 }. Returns true if the key was used.
+
+function Utils:EditField(field, name, shift, ctrl, maxLen)
+    local text, cur = field.text, field.cursor
+    if name == "LeftArrow" then
+        cur = math.max(0, cur - 1)
+        if ctrl then
+            while cur > 0 and not (text:sub(cur, cur) == " " and text:sub(cur + 1, cur + 1) ~= " ") do
+                cur = cur - 1
+            end
+        end
+    elseif name == "RightArrow" then
+        cur = math.min(#text, cur + 1)
+        if ctrl then
+            while cur < #text and not (text:sub(cur, cur) == " " and text:sub(cur + 1, cur + 1) ~= " ") do
+                cur = cur + 1
+            end
+        end
+    elseif name == "Home" then
+        cur = 0
+    elseif name == "End" then
+        cur = #text
+    elseif name == "Backspace" then
+        if cur > 0 then
+            text = text:sub(1, cur - 1) .. text:sub(cur + 1)
+            cur = cur - 1
+        end
+    elseif name == "Delete" then
+        text = text:sub(1, cur) .. text:sub(cur + 2)
+    elseif ctrl and name == "U" then
+        text = text:sub(cur + 1)
+        cur = 0
+    elseif ctrl then
+        return false
+    else
+        local ch = self:InputToChar(name, shift)
+        if not ch then return false end
+        if #text < maxLen then
+            text = text:sub(1, cur) .. ch .. text:sub(cur + 1)
+            cur = cur + 1
         end
     end
-    
-    -- Letters A-Z
-    local letters = {
-        A="a",B="b",C="c",D="d",E="e",F="f",G="g",H="h",I="i",J="j",
-        K="k",L="l",M="m",N="n",O="o",P="p",Q="q",R="r",S="s",T="t",
-        U="u",V="v",W="w",X="x",Y="y",Z="z"
-    }
-    if letters[name] then return shift and string.upper(letters[name]) or letters[name] end
+    field.text, field.cursor = text, cur
+    return true
+end
 
-    -- Digits
-    local nums = {
-        Alpha0="0",Alpha1="1",Alpha2="2",Alpha3="3",Alpha4="4",
-        Alpha5="5",Alpha6="6",Alpha7="7",Alpha8="8",Alpha9="9",
-        Keypad0="0",Keypad1="1",Keypad2="2",Keypad3="3",Keypad4="4",
-        Keypad5="5",Keypad6="6",Keypad7="7",Keypad8="8",Keypad9="9",
-    }
-    if nums[name] then return nums[name] end
-
-    -- Shift combinations
-    if shift then
-        if name == "Minus"        then return "_"     end  -- underscore
-        if name == "Alpha2"       then return '"'    end
-        if name == "Alpha7"       then return "/"    end
-        if name == "Alpha8"       then return "("    end
-        if name == "Alpha9"       then return ")"    end
-        if name == "Alpha0"       then return "="    end
-        if name == "Quote"        then return "@"    end
-        if name == "LeftBracket"  then return "["    end
-        if name == "RightBracket" then return "]"    end
-        if name == "Backslash"    then return "|"    end
-        if name == "Equals"       then return "+"    end
-        if name == "Period"       then return ":"    end
-        if name == "Comma"        then return ";"    end
-        if name == "Slash"        then return "?"    end
-        if name == "BackQuote"    then return "\128"    end  -- Ñ mayúscula (row4col0)
-    end
-
-    -- Direct symbols
-    local direct = {
-        Space             = " ",
-        Period            = ".",
-        Comma             = ",",
-        Minus             = "-",
-        Slash             = "/",
-        Backslash         = "\\",
-        Semicolon         = ";",
-        Quote             = "'",
-        Equals            = "=",
-        LeftBracket       = "[",
-        RightBracket      = "]",
-        BackQuote         = "\127",  -- ñ minúscula (row3col31)
-        Exclaim           = "!",
-        DoubleQuote       = '"',
-        Hash              = "#",
-        Dollar            = "$",
-        Percent           = "%",
-        Ampersand         = "&",
-        LeftParen         = "(",
-        RightParen        = ")",
-        Asterisk          = "*",
-        Plus              = "+",
-        Colon             = ":",
-        Less              = "<",
-        Greater           = ">",
-        Question          = "?",
-        At                = "@",
-        Caret             = "^",
-        Underscore        = "_",
-        LeftCurlyBracket  = "{",
-        Pipe              = "|",
-        RightCurlyBracket = "}",
-        Tilde             = "~",
-        KeypadPeriod      = ".",
-        KeypadDivide      = "/",
-        KeypadMultiply    = "*",
-        KeypadMinus       = "-",
-        KeypadPlus        = "+",
-        KeypadEquals      = "=",
-    }
-    return direct[name]
+-- Part of the field that fits in width columns, and the cursor column in it
+function Utils:FieldView(field, width)
+    local first = math.max(0, field.cursor - width + 1)
+    return field.text:sub(first + 1, first + width), field.cursor - first
 end
 
 ---------------------------------------------------------------------------
@@ -129,7 +164,7 @@ end
 function Utils:GetSpriteCoords(ch)
     local byteVal = ch:byte()
     
-    -- Special Spanish characters mapping (solo para caracteres > 126)
+    -- Special Spanish characters (bytes above 126)
     if byteVal == 127 then  -- ñ (row3col31)
         return 31, 3
     elseif byteVal == 128 then  -- Ñ (row4col0)
@@ -139,7 +174,7 @@ function Utils:GetSpriteCoords(ch)
     elseif byteVal == 130 then  -- ¡ (row4col3)
         return 3, 4
     else
-        -- Standard ASCII calculation (para caracteres 0-126)
+        -- Standard ASCII calculation (bytes 0-126)
         return byteVal % 32, math.floor(byteVal / 32)
     end
 end
@@ -172,6 +207,7 @@ local UTF8_MAP = {
 }
 
 function Utils:FixEncoding(s)
+    if not s:find("[\194-\244]") then return s end   -- plain ASCII or font bytes
     for _, pair in ipairs(UTF8_MAP) do
         s = s:gsub(pair[1], pair[2])
     end
@@ -185,13 +221,18 @@ end
 -- Inverse of the font glyph bytes: turns the custom bytes 127-130 back into
 -- UTF-8 so text typed on the gadget can be sent to web APIs.
 function Utils:ToUTF8(s)
-    s = s:gsub("\127", "\195\177")  -- ñ
-    s = s:gsub("[\128-\130]", {
-        ["\128"] = "\195\145",      -- Ñ
-        ["\129"] = "\194\191",      -- ¿
-        ["\130"] = "\194\161",      -- ¡
-    })
-    return s
+    if not s:find("[\127-\130]") then return s end
+    local map = { [127] = "\195\177", [128] = "\195\145", [129] = "\194\191", [130] = "\194\161" }
+    local out, i = {}, 1
+    while i <= #s do
+        local b = s:byte(i)
+        -- Real UTF-8 sequences are copied whole: their continuation bytes
+        -- can be 128-130 too and must not be taken for glyphs
+        local len = b >= 240 and 4 or b >= 224 and 3 or b >= 194 and 2 or 1
+        table.insert(out, len == 1 and map[b] or s:sub(i, i + len - 1))
+        i = i + len
+    end
+    return table.concat(out)
 end
 
 ---------------------------------------------------------------------------
@@ -201,15 +242,19 @@ end
 function Utils:WrapText(txt, maxW)
     local out = {}
     for para in (txt.."\n"):gmatch("([^\n]*)\n") do
-        if #para == 0 then
+        if not para:find("%S") then
             table.insert(out, "")
         else
-            local cur = ""
+            -- Keep the indentation of the first line of the paragraph
+            local cur, indent = "", para:match("^%s*")
+            if #indent >= maxW then indent = "" end
+            para = para:sub(#indent + 1)
             for word in para:gmatch("%S+") do
-                local test = #cur>0 and (cur.." "..word) or word
+                local test = #cur>0 and (cur.." "..word) or (indent..word)
+                indent = ""
                 if #test > maxW then
-                    if #cur>0 then table.insert(out,cur); cur=word
-                    else
+                    if #cur>0 then table.insert(out,cur); cur=word end
+                    if #word>maxW or #cur==0 then
                         while #word>maxW do
                             table.insert(out,word:sub(1,maxW))
                             word=word:sub(maxW+1)
@@ -228,13 +273,63 @@ end
 -- DrawSprite-based text print (single line, uses custom font)
 -- Used by CLI, TextPad, AIChat, Topbar via their local tp wrappers
 
-function Utils:DrawText(video, font, x, y, txt, col)
+local _plainFont            -- same glyphs without the dark outline
+local _plainAlways = false  -- light theme: the outline would blur dark letters
+
+function Utils:SetPlainFont(font) _plainFont = font end
+function Utils:SetPlainAlways(on) _plainAlways = on end
+
+-- plain = dark text on a bright box, drawn without outline
+function Utils:DrawText(video, font, x, y, txt, col, plain)
+    if (plain or _plainAlways) and _plainFont then font = _plainFont end
     if not font or not video then return end
     for i = 1, #txt do
-        local ch = txt:sub(i, i)
-        local sx, sy = Utils:GetSpriteCoords(ch)
-        video:DrawSprite(vec2(x + (i-1)*BD.CHAR_W, y), font, sx, sy, col, color.clear)
+        local b = txt:byte(i)
+        if b ~= 32 then
+            local sx, sy = b % 32, math.floor(b / 32)
+            if b >= 127 then sx, sy = self:GetSpriteCoords(txt:sub(i, i)) end
+            video:DrawSprite(vec2(x + (i-1)*BD.CHAR_W, y), font, sx, sy, col, color.clear)
+        end
     end
+end
+
+-- Same, centered in the box that starts at x and is w pixels wide
+function Utils:DrawCentered(video, font, x, w, y, txt, col, plain)
+    self:DrawText(video, font, x + math.floor((w - #txt * BD.CHAR_W) / 2), y, txt, col, plain)
+end
+
+-- Box with a title and centered lines, used by dialogs and game overlays
+function Utils:DrawDialog(video, font, theme, title, lines, accent)
+    local cols = #title
+    for _, ln in ipairs(lines) do cols = math.max(cols, #ln) end
+    local w = cols * BD.CHAR_W + 16
+    local h = (#lines + 1) * (BD.CHAR_H + 2) + 12
+    local x = math.floor((BD.SW - w) / 2)
+    local y = BD.CONTENT_Y + math.floor((BD.CONTENT_H - h) / 2)
+    video:FillRect(vec2(x, y), vec2(x + w - 1, y + h - 1), theme.bg)
+    video:DrawRect(vec2(x, y), vec2(x + w - 1, y + h - 1), accent or theme.prompt)
+    self:DrawCentered(video, font, x, w, y + 5, title, accent or theme.prompt)
+    for i, ln in ipairs(lines) do
+        self:DrawCentered(video, font, x, w, y + 8 + i * (BD.CHAR_H + 2), ln, theme.text)
+    end
+end
+
+-- Lays out short texts in columns, like ls does. Returns a multiline string.
+function Utils:Columns(items, width)
+    local colW = 0
+    for _, it in ipairs(items) do colW = math.max(colW, #it + 2) end
+    local perRow = math.max(1, math.floor(width / colW))
+    local rows = math.ceil(#items / perRow)
+    local out = {}
+    for r = 1, rows do
+        local line = ""
+        for c = 0, perRow - 1 do
+            local it = items[c * rows + r]
+            if it then line = line .. string.rep(" ", c * colW - #line) .. it end
+        end
+        table.insert(out, line)
+    end
+    return table.concat(out, "\n")
 end
 
 ---------------------------------------------------------------------------

@@ -5,11 +5,13 @@
 
 BD = {}
 
+-- Shown by the CLI banner, "ver", "fetch" and SysInfo
+BD.VERSION = "2.0"
+
 -- SCREEN
 BD.SW        = 336
 BD.SH        = 160  -- real screen height (video.Height)
 BD.TOPBAR_H  = 12
-BD.TOPBAR_Y  = 0
 BD.CONTENT_Y = 12
 BD.CONTENT_H = 148   -- real content height (160 - 12px topbar)
 
@@ -19,15 +21,18 @@ BD.CHAR_H = 7
 
 -- CLI
 BD.CLI_X         = 2
-BD.CLI_W         = 332
-BD.CLI_MAX_LINES = 18
-BD.CLI_CHARS     = 82
+BD.CLI_CHARS     = 83
+BD.CLI_MAX_INPUT = 240   -- the input line scrolls horizontally
 
 -- PROMPT
 BD.PROMPT_PREFIX = "> "
 
 -- CURSOR
 BD.CURSOR_BLINK = 30
+
+-- KEY REPEAT (seconds)
+BD.KEY_REPEAT_DELAY = 0.35
+BD.KEY_REPEAT_RATE  = 0.045
 
 -- BOOT
 BD.BOOT_BLACK_END      = 10
@@ -47,14 +52,12 @@ BD.BOOT_MESSAGES = {
 }
 
 -- TEXTPAD
-BD.TP_MAX_CHARS = 2000
-BD.TP_LINES_VIS = 18
-BD.TP_CHARS_W   = 54    -- chars per line in editor (336-4-linenum) / 4
+BD.TP_MAX_CHARS = 8000
 
 -- VFS
-BD.VFS_MAX_NODES = 80
+BD.VFS_MAX_NODES = 160
+BD.VFS_MAX_NAME  = 32
 BD.NT_FOLDER = "folder"
-BD.NT_APP    = "app"
 BD.NT_TXT    = "txt"
 BD.NT_CFG    = "cfg"   -- config file type (.cfg), editable with TextPad
 
@@ -74,8 +77,8 @@ BD.THEME_DATA = {
     [1] = { name="Light",
         bg={245,245,250}, text={40,40,50},    prompt={60,100,200},
         output={60,60,80}, error={200,50,50},   success={50,150,50},
-        dim={180,180,190}, topbar={230,235,240}, tbtext={60,100,200},
-        tbclock={100,100,120}, cursor={60,100,200},
+        dim={120,120,138}, topbar={225,230,240}, tbtext={60,100,200},
+        tbclock={100,100,120}, cursor={60,100,200}, light=true,
     },
     [2] = { name="Matrix Green",
         bg={0,15,0},      text={0,255,0},     prompt={100,255,100},
@@ -86,25 +89,25 @@ BD.THEME_DATA = {
     [3] = { name="Matrix Red",
         bg={15,0,0},      text={255,0,0},     prompt={255,100,100},
         output={200,0,0}, error={255,200,100}, success={255,150,100},
-        dim={100,0,0},     topbar={10,0,0},     tbtext={255,100,100},
+        dim={155,40,40},     topbar={10,0,0},     tbtext={255,100,100},
         tbclock={200,0,0}, cursor={255,100,100},
     },
     [4] = { name="Monokai",
         bg={39,40,34},    text={102,217,239}, prompt={249,128,38},
         output={190,190,170}, error={255,95,95}, success={150,200,100},
-        dim={80,80,70},    topbar={30,30,25},   tbtext={249,128,38},
+        dim={125,122,100},    topbar={30,30,25},   tbtext={249,128,38},
         tbclock={190,190,170}, cursor={249,128,38},
     },
     [5] = { name="Deep Ocean",
         bg={0,20,30},      text={100,200,220}, prompt={0,255,255},
         output={80,180,200}, error={255,100,150}, success={100,255,200},
-        dim={0,60,80},     topbar={0,15,25},    tbtext={0,200,220},
+        dim={0,110,135},     topbar={0,15,25},    tbtext={0,200,220},
         tbclock={80,180,200}, cursor={0,255,255},
     },
     [6] = { name="Xenospace",
         bg={25,0,40},      text={255,100,255}, prompt={200,150,255},
         output={180,80,200}, error={255,150,100}, success={150,255,200},
-        dim={80,0,100},    topbar={15,0,30},    tbtext={200,100,255},
+        dim={120,40,145},    topbar={15,0,30},    tbtext={200,100,255},
         tbclock={180,80,200}, cursor={200,150,255},
     },
     [7] = { name="Hacker Gold",
@@ -116,16 +119,30 @@ BD.THEME_DATA = {
     [8] = { name="Caleido",
         bg={20,10,30},    text={255,150,200}, prompt={200,100,255},
         output={200,120,180}, error={255,200,100}, success={150,255,150},
-        dim={100,60,120}, topbar={15,8,25},    tbtext={255,180,220},
+        dim={130,85,150}, topbar={15,8,25},    tbtext={255,180,220},
         tbclock={200,120,180}, cursor={200,100,255},
     },
     [9] = { name="Void",
-        bg={0,0,0},       text={80,80,80},    prompt={120,120,120},
-        output={60,60,60}, error={150,50,50}, success={50,150,50},
-        dim={30,30,30},    topbar={0,0,0},      tbtext={100,100,100},
+        bg={0,0,0},       text={110,110,110}, prompt={140,140,140},
+        output={90,90,90}, error={150,50,50}, success={50,150,50},
+        dim={75,75,75},    topbar={0,0,0},      tbtext={100,100,100},
         tbclock={60,60,60}, cursor={120,120,120},
     },
+    [10] = { name="Amber CRT",
+        bg={18,10,0},     text={255,176,0},   prompt={255,204,80},
+        output={214,146,10}, error={255,90,50}, success={230,255,120},
+        dim={125,84,10},   topbar={10,6,0},     tbtext={255,190,40},
+        tbclock={214,146,10}, cursor={255,204,80},
+    },
+    [11] = { name="Arctic",
+        bg={46,52,64},    text={229,233,240}, prompt={136,192,208},
+        output={204,212,224}, error={224,120,130}, success={163,210,140},
+        dim={125,138,160}, topbar={36,41,51},   tbtext={136,192,208},
+        tbclock={216,222,233}, cursor={136,192,208},
+    },
 }
+
+BD.THEME_LAST = 11   -- highest theme index
 
 -- Builds the THEMES table with real Color() objects.
 -- Call ONCE from initOS(), when the RG environment is ready.
@@ -134,6 +151,7 @@ function BD.BuildThemes()
     for i, d in pairs(BD.THEME_DATA) do
         BD.THEMES[i] = {
             name    = d.name,
+            light   = d.light == true,
             bg      = Color(d.bg[1],     d.bg[2],     d.bg[3]),
             text    = Color(d.text[1],   d.text[2],   d.text[3]),
             prompt  = Color(d.prompt[1], d.prompt[2], d.prompt[3]),
